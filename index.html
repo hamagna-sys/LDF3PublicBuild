@@ -11727,15 +11727,15 @@ class TacticalShell {
             </div>`;
       const showDoctrineRow = (fs, where) => {
         const vsAIRow = state.gameMode === 'blue_ai' || state.gameMode === 'red_ai';
-        if (!vsAIRow) return where === 'essential';
-        return (fs === state.playerFaction) ? where === 'advanced' : where === 'essential';
+        // every force-type row lives on the Forces tab (player's own first vs AI)
+        void vsAIRow; return where === 'advanced';
       };
       const countAdvancedChanges = () => {
         const t = { forces: 0, map: 0, rules: 0 };
         if (state.budget !== 250) t.forces++;
         if (state.aiProfile !== 'balanced') t.forces++;
         if (state.deployMode !== 'manual') t.forces++;
-        if ((state.gameMode === 'blue_ai' || state.gameMode === 'red_ai') && (state.forceDoctrine?.[state.playerFaction] || 'auto') !== 'auto') t.forces++;
+        for (const fs of [s0, s1]) if ((state.forceDoctrine?.[fs] || 'auto') !== 'auto') t.forces++;
         if (state.objectiveCount !== 3) t.rules++;
         if (state.objectivePlacement !== 'auto') t.rules++;
         if (state.turnLimitOverride !== 0) t.rules++;
@@ -11853,7 +11853,8 @@ class TacticalShell {
                 <option value="0" ${state.budget === 0 ? 'selected' : ''}>Unlimited Points</option>
               </select>
             </div>
-              ${doctrines.length ? [s0, s1].map((fs, i) => {
+              ${doctrines.length ? (state.playerFaction === s1 && (state.gameMode === 'blue_ai' || state.gameMode === 'red_ai') ? [s1, s0] : [s0, s1]).map((fs) => {
+              const i = fs === s0 ? 0 : 1;
               if (!showDoctrineRow(fs, 'advanced')) return '';
               const vsAIRow = state.gameMode === 'blue_ai' || state.gameMode === 'red_ai';
               const who = vsAIRow ? (fs === state.playerFaction ? 'Your Force' : 'Enemy Force') : `${this.getFactionName(fs)} Force`;
