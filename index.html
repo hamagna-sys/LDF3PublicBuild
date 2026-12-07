@@ -2488,6 +2488,44 @@ function computeVisibleHexes(map, origin, range, pack = SAMPLE_PACK, observerFlo
  * pine/oak groves & olive patches, roadside hamlets, dry-stone walls, and
  * light chokepoint fortifications.
  */
+/**
+ * Landform cleanup: lower one-hex-wide tails, spikes, lines and nubs (they read as "fingers") and,
+ * optionally, fill notches. Deterministic (no RNG), so the rest of the map is unchanged.
+ */
+function smoothLandforms(map, maxElev, allowRaise = true) {
+  if (maxElev <= 0) return;
+  const width = map.width, height = map.height;
+  const elevAt = (c, r) => (c < 0 || r < 0 || c >= width || r >= height) ? null : (getMapCell(map, c, r).elev || 0);
+  for (let pass = 0; pass < 3; pass++) {
+    const next = [];
+    for (let r = 0; r < height; r++) {
+      for (let c = 0; c < width; c++) {
+        const e = elevAt(c, r);
+        const nb = [0, 1, 2, 3, 4, 5].map(d => { const n = hexNeighbor(c, r, d); return elevAt(n.c, n.r); });
+        if (e > 0) {
+          const up = nb.map(v => v === null || v >= e); // off-map counts as level, so edges don't erode
+          const k = up.filter(Boolean).length;
+          const idx = up.map((v, i) => v ? i : -1).filter(i => i >= 0);
+          const thinLine = k === 2 && !(Math.abs(idx[0] - idx[1]) === 1 || Math.abs(idx[0] - idx[1]) === 5);
+          // a nub: one hex hanging off a larger hill by two touching neighbours (small knolls are kept)
+          const supportOf = (d) => { const n = hexNeighbor(c, r, d); return [0, 1, 2, 3, 4, 5].filter(dd => { const m = hexNeighbor(n.c, n.r, dd); const v = elevAt(m.c, m.r); return v === null || v >= e; }).length; };
+          const nub = k === 2 && !thinLine && idx.every(d => supportOf(d) >= 4);
+          if (k <= 1 || thinLine || nub) { next.push([c, r, e - 1]); continue; }
+        }
+        if (!allowRaise) continue;
+        const higher = nb.filter(v => v !== null && v > e);
+        if (higher.length >= 5 && e < maxElev) next.push([c, r, Math.min(...higher)]);
+      }
+    }
+    if (!next.length) break;
+    for (const [c, r, e] of next) {
+      const cell = getMapCell(map, c, r);
+      cell.elev = e;
+      if (cell.terrain === 'hill' && e < 3) cell.terrain = 'open';
+    }
+  }
+}
+
 function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   const width = Math.max(6, Math.min(60, options.width || 16));
   const height = Math.max(6, Math.min(60, options.height || 12));
@@ -2609,8 +2647,11 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
           placed = {
             x: px, y: py,
             angle: rng.next() * Math.PI,
-            rx: ridge ? Math.max(4.2, Math.min(width, height) * 0.42) + rng.next() * 1.5 : (2.2 + rng.next() * 1.4) * radiusScale,
-            ry: ridge ? 1.25 + rng.next() * 0.35 : (1.5 + rng.next() * 1.0) * radiusScale,
+            // a ridge: long, but with a broad base (a thin ellipse reads as a finger on the hex grid)
+            rx: ridge ? Math.max(3.6, Math.min(width, height) * 0.36) + rng.next() * 1.2 : (2.0 + rng.next() * 1.2) * radiusScale,
+            // knolls stay roundish (at most ~1.5:1); very stretched ellipses read as fingers on the hex grid
+            ry: ridge ? 1.85 + rng.next() * 0.4 : (1.7 + rng.next() * 0.9) * radiusScale,
+            ridge,
             peak: i === 0 ? 1.0 : (0.76 + rng.next() * 0.24)
           };
           break;
@@ -2639,7 +2680,9 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
           const lx = dx * ca + dy * sa;
           const ly = -dx * sa + dy * ca;
           const d2 = (lx * lx) / (h.rx * h.rx) + (ly * ly) / (h.ry * h.ry);
-          const val = h.peak * Math.exp(-d2 * 1.45);
+          // ridges get high points and saddles along the spine (noise only: the RNG stream is unchanged)
+          const spine = h.ridge ? 0.84 + 0.3 * elevNoise(h.x * 3.1 + lx * 0.55, h.y * 1.7, 1) : 1;
+          const val = Math.min(1, h.peak * spine) * Math.exp(-d2 * 1.45);
           if (val > bestDome) bestDome = val;
         }
         const warp = (elevNoise(px, py, 0.25) - 0.5) * 0.26;
@@ -2683,6 +2726,9 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
       }
     }
   }
+
+  // 1b. Landform cleanup (fingers, nubs, notches)
+  smoothLandforms(map, maxElev, true);
 
   // 2. Valley-Carving Meandering River (zero 2x2 water blobs), north-south, west-east or diagonal
   const riverSet = new Set();
@@ -3263,6 +3309,8 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     getMapCell(map, lift.c, lift.r).terrain = 'road';
   }
 
+  // river banks and roads can leave thin strips of high ground: tidy them (lowering only)
+  smoothLandforms(map, Math.max(...map.cells.map(x => x.elev || 0), 0), false);
   placeStructures(map, pack);
   recomputeEdgeMasks(map, pack);
   return map;
