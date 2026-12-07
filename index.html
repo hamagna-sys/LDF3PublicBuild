@@ -1385,6 +1385,105 @@ button, select, input {
   .fp-field-hint { text-align: left; }
   .fp-tabs-card .field-row > .fp-mode-toggle { width: 100%; height: 36px; }
 }
+
+/* ================================================================
+   PHONE POLISH (Dec 2026): tap targets, deploy banner, one scroller in Pre-Battle HQ
+   ================================================================ */
+/* Touch screens: every control at least ~32 px tall, closes and toggles easy to hit */
+@media (pointer: coarse), (max-width: 720px) {
+  #topbar .btn { min-height: 32px; }
+  #minimap-head { min-height: 26px; }
+  #minimap-toggle { min-width: 30px; min-height: 24px; font-size: 14px; }
+  #menu-close, #log-close, #log-clear, #fp-close { min-width: 36px; min-height: 34px; }
+  .drawer select, .drawer input[type="number"], .drawer .btn { min-height: 34px; }
+  .dock-unit-card .btn { min-height: 34px; }
+  .fp-cls-btn { min-height: 32px; padding: 4px 9px; }
+  .fp-unit-row .btn, .fp-roster-item .btn { min-height: 32px; min-width: 50px; }
+  #fp-modal .modal-foot .btn { min-height: 38px; }
+  .fp-step-pill { min-height: 26px; }
+  /* the idle "tap or hover a hex" hint is only useful with a mouse */
+  #hex-tooltip.idle { display: none; }
+}
+.lbl-long { display: inline; }
+
+/* Portrait phones */
+@media (max-width: 720px) {
+  /* deployment / action banner: one full-width strip under the top bar */
+  #viewport { --bnr: 0px; }
+  #viewport:has(#action-banner.visible) { --bnr: 48px; }
+  #viewport:has(#action-banner.visible) #hex-tooltip { display: none; }
+  #action-banner {
+    top: 6px; left: 6px; right: 6px; transform: none;
+    font-size: 10.5px; line-height: 1.3; padding: 4px 6px 4px 9px; gap: 8px; justify-content: space-between;
+    min-height: 40px; box-sizing: border-box;
+  }
+  #action-banner-text { flex: 1; min-width: 0; }
+  #action-banner .btn { flex-shrink: 0; }
+  #minimap-wrap { top: calc(8px + var(--bnr)); }
+  #hx-peek { top: calc(46px + var(--bnr)); min-height: 32px; }
+  #minimap-wrap:not(.collapsed) ~ #hx-peek { top: calc(152px + var(--bnr)); }
+  #zoom-controls { top: calc(86px + var(--bnr)); }
+  #minimap-wrap:not(.collapsed) ~ #zoom-controls { top: calc(192px + var(--bnr)); }
+  #zoom-controls .btn { width: 40px; height: 40px; font-size: 18px; }
+
+  /* Pre-Battle HQ */
+  #fp-modal { padding: 0; }
+  #fp-modal .modal { height: 100dvh; max-height: 100dvh; border-width: 0; }
+  #fp-modal .modal-head { padding: 7px 10px; }
+  #fp-modal .modal-foot { flex-wrap: nowrap; gap: 6px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .fp-foot-group { flex-wrap: nowrap; gap: 5px; }
+  .lbl-long { display: none; }
+  .fp-preview-card #fp-map-preview { max-height: 24dvh; }
+  .fp-recon-title { display: none; }
+  .fp-req-topbar { padding: 6px 8px; gap: 6px; }
+  .fp-budget-bar { width: 90px; }
+}
+
+/* Pre-Battle HQ below desktop width: the page scrolls as one, the catalogue keeps its own short list */
+@media (max-width: 960px) {
+  #fp-modal .modal-body { overscroll-behavior: contain; }
+  .fp-three-pane { flex: none; overflow: visible; }
+  .fp-pane { min-height: 0; }
+  .fp-catalog-scroll { max-height: min(52dvh, 440px); }
+  .fp-roster-scroll { max-height: none; }
+  .fp-inspector-body { overflow: visible; }
+}
+
+/* Landscape phones (short screens): use the width, keep the map preview beside the settings */
+@media (max-height: 500px) and (min-width: 560px) {
+  #fp-modal { padding: 0; }
+  #fp-modal .modal { height: 100dvh; max-height: 100dvh; border-width: 0; }
+  #fp-modal .modal-head, #fp-modal .modal-foot { padding: 5px 10px; }
+  #fp-modal .modal-body { padding: 8px 10px; gap: 8px; }
+  .fp-setup-main { grid-template-columns: minmax(220px, 0.8fr) 1.2fr; }
+  .fp-preview-card { order: 0; position: sticky; top: 0; padding: 8px; }
+  .fp-preview-card #fp-map-preview { max-height: 46dvh; }
+  .fp-recon-title, #fp-preview-meta, .fp-preview-card .fp-legend-chips { display: none; }
+  .fp-three-pane { grid-template-columns: 1fr 1fr; }
+  .fp-three-pane > .fp-pane:last-child { grid-column: 1 / -1; }
+  .fp-catalog-scroll { max-height: 62dvh; }
+  .fp-insp-portrait { width: 76px; height: 102px; }
+  #topbar .btn { min-height: 30px; }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  /* settings column is narrow here: label above control, controls full width */
+  .fp-tabs-card { --fp-ctl-w: 100%; --fp-ctl-h: 32px; }
+  .fp-tabs-card .field-row, .fp-setup-card .field-row { flex-direction: column; align-items: stretch; gap: 3px; }
+  .fp-tabs-card .field-row > select,
+  .fp-tabs-card .field-row > input[type="number"],
+  .fp-tabs-card .field-row > div,
+  .fp-tabs-card .fp-nat-knob > select,
+  .fp-tabs-card .fp-nat-knob > .fp-mode-toggle { flex: 0 0 auto !important; }
+  .fp-tabs-card .fp-nat-knob { flex-direction: column; align-items: stretch; gap: 3px; }
+  .fp-field-hint { text-align: left; }
+  .fp-tabs-card .field-row > .fp-mode-toggle { width: 100%; }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  #action-cancel, #fp-insp-add { min-height: 34px; }
+  .fp-step-pill { min-height: 30px; }
+  #minimap-toggle { min-height: 28px; }
+  .drawer input[type="checkbox"], .modal input[type="checkbox"] { width: 20px; height: 20px; }
+}
 </style>
 </head>
 <body>
@@ -1410,7 +1509,7 @@ button, select, input {
 
   <main id="viewport">
     <canvas id="game-canvas"></canvas>
-<div id="hex-tooltip">Tap or hover a hex to inspect terrain &amp; units.</div>
+<div id="hex-tooltip" class="idle">Tap or hover a hex to inspect terrain &amp; units.</div>
     <div id="action-banner"><span id="action-banner-text"></span><button id="action-cancel" class="btn btn-sm">Cancel</button></div>
     <div id="minimap-wrap">
       <div id="minimap-head"><span>Minimap</span><button id="minimap-toggle" class="btn btn-sm" style="padding:0 5px">–</button></div>
@@ -10944,8 +11043,10 @@ class TacticalShell {
       const dSide = this.getDeployingSide();
       const sName = this.engine?.pack?.factions?.[dSide]?.shortName || dSide || '';
       const hasMore = (this.deployPhase.idx + 1) < this.deployPhase.sides.length;
-      document.getElementById('action-banner-text').textContent =
-        `DEPLOYMENT (${sName}): Click a unit to move in highlighted zone, Swap, or set Facing`;
+      const touch = window.matchMedia?.('(pointer: coarse)').matches;
+      document.getElementById('action-banner-text').textContent = window.innerWidth <= 720
+        ? `DEPLOY (${sName}): tap a unit, then a highlighted hex`
+        : `DEPLOYMENT (${sName}): ${touch ? 'Tap' : 'Click'} a unit to move in highlighted zone, Swap, or set Facing`;
       if (cancelBtn) cancelBtn.textContent = hasMore ? 'Next Deploy →' : 'Start Battle';
       b.classList.add('visible');
     } else {
@@ -12379,7 +12480,7 @@ class TacticalShell {
               <canvas id="fp-map-preview" width="420" height="270"></canvas>
             </div>
             <div class="fp-preview-legend">
-            <div class="section-title" style="margin-bottom:2px">Live Tactical Recon Preview &mdash; ${ri.eng.name} &middot; ${archName} (#${state.seed})</div>
+            <div class="section-title fp-recon-title" style="margin-bottom:2px">Live Tactical Recon Preview &mdash; ${ri.eng.name} &middot; ${archName} (#${state.seed})</div>
             <div id="fp-preview-brief" style="font-size:11.5px;color:#5a2818;font-weight:700;margin-bottom:2px">${ri.eng.summary}</div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
               <div id="fp-preview-meta" style="font-family:var(--mono);font-size:11px;color:#362818"></div>
@@ -12995,14 +13096,14 @@ class TacticalShell {
 
       foot.innerHTML = `
         <div class="fp-foot-group">
-          <button id="fp-prev-step" class="btn" type="button">&larr; Battle Setup</button>
+          <button id="fp-prev-step" class="btn" type="button">&larr; <span class="lbl-long">Battle </span>Setup</button>
           ${!editingAutoEnemy ? `
-            <button id="fp-autofill" class="btn" type="button">Auto-Fill Balanced</button>
+            <button id="fp-autofill" class="btn" type="button">Auto-Fill<span class="lbl-long"> Balanced</span></button>
             <button id="fp-clear" class="btn" type="button">Clear</button>
           ` : ''}
         </div>
         <div class="fp-foot-group">
-          <button id="fp-launch" class="btn btn-primary" type="button">${(state.deployMode === 'manual' && state.gameMode !== 'ai_ai') ? 'Deploy Forces &rarr;' : 'Launch Battle &rarr;'}</button>
+          <button id="fp-launch" class="btn btn-primary" type="button">${(state.deployMode === 'manual' && state.gameMode !== 'ai_ai') ? 'Deploy<span class="lbl-long"> Forces</span> &rarr;' : 'Launch<span class="lbl-long"> Battle</span> &rarr;'}</button>
         </div>
       `;
 
@@ -13299,8 +13400,10 @@ class TacticalShell {
     const el = document.getElementById('hex-tooltip');
     if (!coord || !this.engine) {
       el.innerHTML = 'Tap or hover a hex to inspect terrain &amp; units.';
+      el.classList.add('idle');
       return;
     }
+    el.classList.remove('idle');
     const cell = this.engine.getCell(coord.c, coord.r);
     if (!cell) return;
     const tDef0 = getTerrainDef(cell.terrain, getBiomePack(this.engine.pack, this.engine.map?.biome));
@@ -13542,7 +13645,7 @@ class TacticalShell {
       this.renderer.camera.y = b.minY + fy * (b.maxY - b.minY);
     };
     // Auto-collapse minimap on narrow mobile screens so top-right map area stays wide open
-    if (window.innerWidth <= 720) {
+    if (window.innerWidth <= 720 || window.innerHeight <= 500) {
       const mw = document.getElementById('minimap-wrap');
       const mt = document.getElementById('minimap-toggle');
       if (mw && !mw.classList.contains('collapsed')) {
