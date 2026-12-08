@@ -1677,8 +1677,8 @@ button, select, input {
         </div>
         <div class="field-row"><label>Map Generator</label>
           <select id="opt-map-mode">
-            <option value="archetype">Archetype</option>
             <option value="naturalistic">Naturalistic</option>
+            <option value="archetype">Archetype</option>
           </select>
         </div>
         <div class="field-row"><label>Map Archetype</label>
@@ -11275,7 +11275,7 @@ class TacticalShell {
     this.lastMoveSnapshot = null;
     this.combatLog = [];
 
-    const mapMode = opts.mapMode || document.getElementById('opt-map-mode')?.value || 'archetype';
+    const mapMode = opts.mapMode || document.getElementById('opt-map-mode')?.value || 'naturalistic';
     this.engine = createSampleBattle(this.activePack, {
       width: w || 16, height: h || 12, seed, archetype: arch,
       mapMode, naturalOpts: opts.naturalOpts,
@@ -12993,7 +12993,7 @@ class TacticalShell {
       gameMode: document.getElementById('opt-mode')?.value || this.gameMode || 'blue_ai',
       playerFaction: (document.getElementById('opt-mode')?.value === 'red_ai') ? s1 : s0,
       aiProfile: document.getElementById('opt-ai')?.value || this.aiProfile || 'balanced',
-      mapMode: document.getElementById('opt-map-mode')?.value || 'archetype',
+      mapMode: document.getElementById('opt-map-mode')?.value || 'naturalistic',
       region: pack.naturalRegions?.[0]?.key || null, // pack.naturalRegions key (Naturalistic only)
       naturalOpts: { hills: 'auto', hillCount: 'auto', woods: 'auto', water: 'river', roads: 'yes', villages: 'auto', trenches: 'auto', ...(pack.naturalRegions?.[0]?.settings || {}) },
       archetype: document.getElementById('opt-arch')?.value || (pack.mapArchetypes?.[0]?.key || 'village'),
@@ -13195,9 +13195,9 @@ class TacticalShell {
             ${ri.asymmetric ? roleRowHtml : ''}
             <div class="field-row">
               <label>Map Type</label>
-              <div class="fp-mode-toggle" id="fp-maptype" title="Archetype: a type of battle situation with a designed layout (river crossing, mountain pass…). Naturalistic: countryside generated from the land up, shaped by region.">
-                <button class="fp-mode-btn ${state.mapMode !== 'naturalistic' ? 'active' : ''}" data-maptype="archetype" type="button">Archetype</button>
+              <div class="fp-mode-toggle" id="fp-maptype" title="Naturalistic: countryside generated from the land up, shaped by region. Archetype: a type of battle situation with a designed layout (village crossroads, street fighting…).">
                 <button class="fp-mode-btn ${state.mapMode === 'naturalistic' ? 'active' : ''}" data-maptype="naturalistic" type="button">Naturalistic</button>
+                <button class="fp-mode-btn ${state.mapMode !== 'naturalistic' ? 'active' : ''}" data-maptype="archetype" type="button">Archetype</button>
               </div>
             </div>
             ${state.mapMode === 'naturalistic' ? (regionList.length ? `
