@@ -9532,20 +9532,29 @@ class Canvas2DRenderer {
     const pack = engine.pack;
 
     // True FOW darkening on unspotted hexes
+    // One path for all unseen hexes, so neighbouring shading joins with no seams. Where the biome
+    // draws city blocks as bricks, the shading is bricks too (they tile the map like the hexes do),
+    // so its edges run along the straight block fronts instead of cutting hex shapes into them.
     if (overlays.visibleHexKeys) {
+      const bricks = getTerrainDef('building', getBiomePack(pack, map.biome))?.block?.shape === 'brick';
+      const R = this.proj.R, bw = Math.sqrt(3) * R, bh = 1.5 * R;
       ctx.fillStyle = 'rgba(8, 12, 18, 0.44)';
+      ctx.beginPath();
       for (let r = 0; r < map.height; r++) {
         for (let c = 0; c < map.width; c++) {
           if (overlays.visibleHexKeys.has(hexKey(c, r))) continue;
           const cell = getMapCell(map, c, r);
           const pos = this.proj.hexToWorld(c, r, cell.elev || 0);
-          const poly = this.proj.hexPolygon(pos.x, pos.y);
-          ctx.beginPath();
-          poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-          ctx.closePath();
-          ctx.fill();
+          const edge = r === 0 || r === map.height - 1 || c === 0 || c === map.width - 1;
+          if (bricks) ctx.rect(pos.x - bw / 2, pos.y - bh / 2, bw, bh);
+          if (!bricks || edge) {   // map-edge hexes keep their pointed tips covered
+            const poly = this.proj.hexPolygon(pos.x, pos.y);
+            poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+            ctx.closePath();
+          }
         }
       }
+      ctx.fill('nonzero');
     }
 
     // Unit Firing Range & Arc overlay (shown whenever a unit is selected)
