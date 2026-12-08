@@ -1583,6 +1583,18 @@ button, select, input {
 @media (max-width: 720px) {
   .fp-fold-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
 }
+@media (max-width: 720px) {
+  /* portrait: the map preview stays pinned at the top; only the settings below it scroll */
+  #fp-body:has(> .fp-setup-main) { overflow: hidden; }
+  .fp-setup-main { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-height: 0; margin: 0; }
+  .fp-setup-main > .fp-preview-card { order: -1; flex: none; padding: 6px; gap: 5px; }
+  .fp-setup-main > .fp-preview-card.collapsed { padding: 0; }
+  .fp-preview-card #fp-map-preview { max-height: 22dvh; }
+  .fp-preview-card #fp-preview-meta { display: none; }
+  .fp-preview-card #fp-preview-brief { font-size: 11px; margin-bottom: 0 !important; }
+  .fp-setup-main > .fp-tabs-card { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .fp-tabs-card .fp-setup-tabs { top: 0; }
+}
 </style>
 </head>
 <body>
@@ -14300,9 +14312,14 @@ class TacticalShell {
       const prevCatScroll = resetCatalogScroll ? 0 : (body.querySelector('.fp-catalog-scroll')?.scrollTop || 0);
       const prevRosScroll = body.querySelector('.fp-roster-scroll')?.scrollTop || 0;
       const prevInspScroll = body.querySelector('.fp-inspector-body')?.scrollTop || 0;
+      const prevTabsScroll = body.querySelector('.fp-tabs-card')?.scrollTop || 0;
       updateStepPills();
       if (state.step === 1) {
         renderStep1();
+        // portrait phones scroll the settings card under the pinned preview
+        const tabsEl = body.querySelector('.fp-tabs-card');
+        if (tabsEl) tabsEl.scrollTop = prevTabsScroll;
+        body.scrollTop = prevBodyScroll;
       } else {
         renderStep2();
         const catEl = body.querySelector('.fp-catalog-scroll');
