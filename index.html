@@ -1564,6 +1564,25 @@ button, select, input {
   .fp-pt-arrow, .fp-pt-label { flex-shrink: 0; white-space: nowrap; }
   .fp-setup-tabs { position: sticky; top: -10px; z-index: 2; background: var(--paper, #e9dcbc); }
 }
+
+/* Battle Setup: foldable "more settings" group at the foot of each tab */
+.fp-fold { display: flex; flex-direction: column; gap: 11px; border-top: 1.5px dashed var(--paper-line); padding-top: 8px; }
+.fp-fold-head {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px; padding: 4px 8px;
+  background: rgba(110, 88, 52, 0.16); color: #3d2e1c; border: 1.5px solid var(--paper-line); cursor: pointer; text-align: left;
+  font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.fp-fold-head:hover { background: rgba(110, 88, 52, 0.28); }
+.fp-fold:not(.collapsed) > .fp-fold-head { background: #231e18; color: #ffe49c; border-color: #100e0b; }
+.fp-fold-arrow, .fp-fold-title { flex-shrink: 0; white-space: nowrap; }
+.fp-fold-sum { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 400; text-transform: none; letter-spacing: 0; opacity: 0.85; }
+.fp-fold:not(.collapsed) .fp-fold-sum { display: none; }
+.fp-fold-body { display: flex; flex-direction: column; gap: 11px; }
+.fp-fold.collapsed > .fp-fold-body { display: none; }
+@media (max-width: 720px) {
+  .fp-fold-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
+}
 </style>
 </head>
 <body>
@@ -13093,6 +13112,17 @@ class TacticalShell {
         return t;
       };
       const tabChanges = countAdvancedChanges();
+      // Foldable "more settings" group inside a setup tab; open/closed is remembered per tab
+      // (default: closed on phones, open on larger screens)
+      const fold = (key, title, summary, inner) => {
+        const open = this.prefs.fpFolds?.[key] ?? !window.matchMedia(FP_PHONE_QUERY).matches;
+        return `<div class="fp-fold ${open ? '' : 'collapsed'}" data-fold="${key}">
+          <button type="button" class="fp-fold-head" aria-expanded="${open}">
+            <span class="fp-fold-arrow">${open ? '&#9662;' : '&#9656;'}</span><span class="fp-fold-title">${title}</span><span class="fp-fold-sum">${summary}</span>
+          </button>
+          <div class="fp-fold-body">${inner}</div>
+        </div>`;
+      };
       body.innerHTML = `
         <div class="fp-setup-summary">
           <div class="sum-item">Command: <strong>${summaryCmd}</strong></div>
@@ -13132,13 +13162,6 @@ class TacticalShell {
             </div>
             ${ri.asymmetric ? roleRowHtml : ''}
             <div class="field-row">
-              <label for="fp-era">Historical Era</label>
-              <select id="fp-era">
-                <option value="all" ${state.era === 'all' ? 'selected' : ''}>All Eras (1936&ndash;1939)</option>
-                ${(pack.eras || []).map(e => `<option value="${e.key}" ${state.era === e.key ? 'selected' : ''}>${e.name}</option>`).join('')}
-              </select>
-            </div>
-            <div class="field-row">
               <label>Map Type</label>
               <div class="fp-mode-toggle" id="fp-maptype" title="Archetype: a type of battle situation with a designed layout (river crossing, mountain pass…). Naturalistic: countryside generated from the land up, shaped by region.">
                 <button class="fp-mode-btn ${state.mapMode !== 'naturalistic' ? 'active' : ''}" data-maptype="archetype" type="button">Archetype</button>
@@ -13160,14 +13183,6 @@ class TacticalShell {
               </select>
             </div>
             ${curArch?.description ? `<div class="fp-field-hint">${curArch.description}</div>` : ''}`}
-            <div class="field-row">
-              <label for="fp-size">Map Size</label>
-              <select id="fp-size">
-                <option value="16x12" ${state.size === '16x12' ? 'selected' : ''}>Skirmish 16&times;12 &middot; short</option>
-                <option value="20x14" ${state.size === '20x14' ? 'selected' : ''}>Standard 20&times;14 &middot; medium</option>
-                <option value="24x16" ${state.size === '24x16' ? 'selected' : ''}>Large 24&times;16 &middot; long</option>
-              </select>
-            </div>
             ${doctrines.length ? [s0, s1].map((fs, i) => {
               if (!showDoctrineRow(fs, 'essential')) return '';
               const vsAIRow = state.gameMode === 'blue_ai' || state.gameMode === 'red_ai';
@@ -13184,6 +13199,23 @@ class TacticalShell {
               </select>
             </div>`;
             }).join('') : ''}
+            ${fold('battle', 'Era & Size', `${state.era === 'all' ? 'All Eras' : ((pack.eras || []).find(e => e.key === state.era)?.name?.split(' — ')[0] || state.era)} · ${state.size}`, `
+            <div class="field-row">
+              <label for="fp-era">Historical Era</label>
+              <select id="fp-era">
+                <option value="all" ${state.era === 'all' ? 'selected' : ''}>All Eras (1936&ndash;1939)</option>
+                ${(pack.eras || []).map(e => `<option value="${e.key}" ${state.era === e.key ? 'selected' : ''}>${e.name}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="fp-size">Map Size</label>
+              <select id="fp-size">
+                <option value="16x12" ${state.size === '16x12' ? 'selected' : ''}>Skirmish 16&times;12 &middot; short</option>
+                <option value="20x14" ${state.size === '20x14' ? 'selected' : ''}>Standard 20&times;14 &middot; medium</option>
+                <option value="24x16" ${state.size === '24x16' ? 'selected' : ''}>Large 24&times;16 &middot; long</option>
+              </select>
+            </div>
+            `)}
           
             </div>
             <div class="fp-tab-panel" data-panel="forces" ${state.setupTab === 'forces' ? '' : 'hidden'}>
@@ -13214,6 +13246,14 @@ class TacticalShell {
             </div>`;
             }).join('') : ''}
               <div class="field-row">
+              <label for="fp-deploy-mode">Deployment</label>
+              <select id="fp-deploy-mode" ${baseMode === 'ai_ai' ? 'disabled' : ''}>
+                <option value="auto" ${(state.deployMode !== 'manual' || baseMode === 'ai_ai') ? 'selected' : ''}>Auto-Deploy (Instant)</option>
+                <option value="manual" ${(state.deployMode === 'manual' && baseMode !== 'ai_ai') ? 'selected' : ''}>Manual Deployment (Pre-Battle)</option>
+              </select>
+            </div>
+              ${fold('forces', 'AI & Side', `${state.historicalRosters ? 'Historical' : 'Open'} · ${aiProfiles[state.aiProfile]?.name || state.aiProfile}`, `
+              <div class="field-row">
               <label for="fp-historical">Unit Availability</label>
               <select id="fp-historical" title="Historical: units leave the catalogue once they left the war (e.g. the militias, absorbed into the Ejército Popular in 1937). Open: every unit stays available from its first era on. No effect with All Eras.">
                 <option value="on" ${state.historicalRosters ? 'selected' : ''}>Historical (era limits)</option>
@@ -13239,13 +13279,7 @@ class TacticalShell {
                 `)}
               </select>
             </div>
-              <div class="field-row">
-              <label for="fp-deploy-mode">Deployment</label>
-              <select id="fp-deploy-mode" ${baseMode === 'ai_ai' ? 'disabled' : ''}>
-                <option value="auto" ${(state.deployMode !== 'manual' || baseMode === 'ai_ai') ? 'selected' : ''}>Auto-Deploy (Instant)</option>
-                <option value="manual" ${(state.deployMode === 'manual' && baseMode !== 'ai_ai') ? 'selected' : ''}>Manual Deployment (Pre-Battle)</option>
-              </select>
-            </div>
+              `)}
             
             </div>
             <div class="fp-tab-panel" data-panel="map" ${state.setupTab === 'map' ? '' : 'hidden'}>
@@ -13263,21 +13297,6 @@ class TacticalShell {
                       ['high', 'Highland (0–3)'],
                       ['rugged', 'Mountain (0–4)']
                     ].map(([v, l]) => `<option value="${v}" ${state.naturalOpts.hills === v ? 'selected' : ''}>${l}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="fp-nat-knob">
-                  <label for="fp-nat-hill-count">Hills</label>
-                  <select id="fp-nat-hill-count" ${state.naturalOpts.hills === 'flat' ? 'disabled' : ''}>
-                    ${state.naturalOpts.hills === 'flat' ? `
-                      <option value="0" selected>0 (Flat)</option>
-                    ` : [
-                      ['auto', 'Auto'],
-                      ['1', '1 Hill'],
-                      ['2', '2 Hills'],
-                      ['3', '3 Hills'],
-                      ['4', '4 Hills'],
-                      ['5', '5 Hills']
-                    ].map(([v, l]) => `<option value="${v}" ${String(state.naturalOpts.hillCount) === v ? 'selected' : ''}>${l}</option>`).join('')}
                   </select>
                 </div>
                 <div class="fp-nat-knob">
@@ -13313,6 +13332,24 @@ class TacticalShell {
                   </div>
                 </div>
               </div>` : `<div class="fp-adv-note"><b>${curArch?.name || 'This battlefield'}</b> is a designed situation: its layout is set by the design. Change the seed for a new variation, or choose Naturalistic on the Battle tab to shape the land yourself.</div>`}
+              ${state.mapMode === 'naturalistic' ? fold('map', 'Hills & Seed', `Hills ${state.naturalOpts.hillCount ?? 'auto'} · #${state.seed}`, `
+              <div class="fp-nat-grid">
+                <div class="fp-nat-knob">
+                  <label for="fp-nat-hill-count">Hills</label>
+                  <select id="fp-nat-hill-count" ${state.naturalOpts.hills === 'flat' ? 'disabled' : ''}>
+                    ${state.naturalOpts.hills === 'flat' ? `
+                      <option value="0" selected>0 (Flat)</option>
+                    ` : [
+                      ['auto', 'Auto'],
+                      ['1', '1 Hill'],
+                      ['2', '2 Hills'],
+                      ['3', '3 Hills'],
+                      ['4', '4 Hills'],
+                      ['5', '5 Hills']
+                    ].map(([v, l]) => `<option value="${v}" ${String(state.naturalOpts.hillCount) === v ? 'selected' : ''}>${l}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
               <div class="field-row">
               <label for="fp-seed">Map Seed</label>
               <div style="display:flex;gap:6px;align-items:center;flex:0 1 220px;">
@@ -13320,6 +13357,15 @@ class TacticalShell {
                 <button id="fp-rand-seed" class="btn btn-sm" type="button">Random</button>
               </div>
             </div>
+              `) : `
+              <div class="field-row">
+              <label for="fp-seed">Map Seed</label>
+              <div style="display:flex;gap:6px;align-items:center;flex:0 1 220px;">
+                <input id="fp-seed" type="number" value="${state.seed}" style="min-width:90px;flex:1">
+                <button id="fp-rand-seed" class="btn btn-sm" type="button">Random</button>
+              </div>
+            </div>
+              `}
             
             </div>
             <div class="fp-tab-panel" data-panel="rules" ${state.setupTab === 'rules' ? '' : 'hidden'}>
@@ -13334,6 +13380,14 @@ class TacticalShell {
                 <option value="5" ${state.objectiveCount === 5 ? 'selected' : ''}>5 Objectives</option>
               </select>
             </div>
+              <div class="field-row">
+              <label for="fp-turns">Turn Limit</label>
+              <select id="fp-turns">
+                <option value="0" ${state.turnLimitOverride === 0 ? 'selected' : ''}>Auto (${ri.eng.defaultTurns} Turns)</option>
+                ${[8, 10, 12, 14, 16, 20].map(t => `<option value="${t}" ${state.turnLimitOverride === t ? 'selected' : ''}>${t} Turns</option>`).join('')}
+              </select>
+            </div>
+              ${fold('rules', 'More Rules', `Ground ${state.objectivePlacement} · Snap ${state.snapFire} · Break ${state.breakpointPct}%`, `
               <div class="field-row">
               <label for="fp-obj-placement">Objective Ground</label>
               <select id="fp-obj-placement" ${state.objectiveCount === 0 ? 'disabled' : ''} title="${(OBJECTIVE_PLACEMENTS.find(p => p.key === state.objectivePlacement) || OBJECTIVE_PLACEMENTS[0]).summary}">
@@ -13350,13 +13404,6 @@ class TacticalShell {
               </select>
             </div>
               <div class="field-row">
-              <label for="fp-turns">Turn Limit</label>
-              <select id="fp-turns">
-                <option value="0" ${state.turnLimitOverride === 0 ? 'selected' : ''}>Auto (${ri.eng.defaultTurns} Turns)</option>
-                ${[8, 10, 12, 14, 16, 20].map(t => `<option value="${t}" ${state.turnLimitOverride === t ? 'selected' : ''}>${t} Turns</option>`).join('')}
-              </select>
-            </div>
-              <div class="field-row">
               <label for="fp-snap">Opportunity Snap-Fire</label>
               <select id="fp-snap">
                 <option value="auto" ${state.snapFire === 'auto' ? 'selected' : ''}>Auto</option>
@@ -13367,6 +13414,7 @@ class TacticalShell {
               <label for="fp-bp">Morale Breakpoint %</label>
               <input id="fp-bp" type="number" min="25" max="100" value="${state.breakpointPct}">
             </div>
+              `)}
             </div>
           </div>
           <div class="fp-setup-card fp-preview-card ${this.prefs.fpPreviewOpen === false ? 'collapsed' : ''}">
@@ -13649,6 +13697,13 @@ class TacticalShell {
           metaEl.textContent = detail;
         }
       }
+      body.querySelectorAll('.fp-fold-head').forEach(btn => {
+        btn.onclick = () => {
+          const key = btn.parentElement.dataset.fold;
+          this.prefs.fpFolds = { ...(this.prefs.fpFolds || {}), [key]: btn.parentElement.classList.contains('collapsed') };
+          this.savePrefs(); render();
+        };
+      });
       const prevToggle = body.querySelector('.fp-preview-toggle');
       if (prevToggle) prevToggle.onclick = () => { this.prefs.fpPreviewOpen = this.prefs.fpPreviewOpen === false; this.savePrefs(); render(); };
       const elevNumChk = body.querySelector('#fp-show-elev-nums');
