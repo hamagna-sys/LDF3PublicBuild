@@ -1484,6 +1484,68 @@ button, select, input {
   #minimap-toggle { min-height: 28px; }
   .drawer input[type="checkbox"], .modal input[type="checkbox"] { width: 20px; height: 20px; }
 }
+
+/* Force Requisition on phones: one pane at a time behind Catalog / Unit / Column tabs,
+   one scroll area (the active pane), compact top bar. Query matches FP_PHONE_QUERY in client.js. */
+.fp-mpane-tabs, .fp-phone-only { display: none; }
+@media (max-width: 720px), (max-height: 500px) and (min-width: 560px) {
+  .fp-phone-hide { display: none; }
+  .fp-phone-only { display: inline; }
+  .fp-head-left { flex-wrap: nowrap; gap: 8px; min-width: 0; }
+  .fp-head-left > span:first-child { display: none; }
+  .fp-step-pill { font-size: 9.5px; padding: 4px 7px; white-space: nowrap; }
+
+  #fp-body:has(> .fp-three-pane) { overflow: hidden; gap: 6px; }
+  .fp-req-topbar { flex-wrap: nowrap; padding: 5px 6px; gap: 6px; }
+  .fp-side-tabs { flex-wrap: nowrap; flex: 1; min-width: 0; gap: 4px; }
+  .fp-side-tabs > label { margin-left: 2px !important; font-size: 11px !important; white-space: nowrap; flex-shrink: 0; }
+  .fp-side-tab { flex: 1 1 0; min-width: 0; padding: 5px 6px; gap: 5px; font-size: 12px; justify-content: center; }
+  .fp-side-tab > span:not(.fp-side-dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fp-side-tag { display: none; }
+  .fp-budget-box { flex-wrap: nowrap; gap: 5px; font-size: 11.5px; flex-shrink: 0; white-space: nowrap; }
+  .fp-budget-bar { display: none; }
+
+  .fp-mpane-tabs { display: flex; gap: 0; flex-shrink: 0; border: 1.5px solid #4a3b26; }
+  .fp-mpane-tab {
+    flex: 1 1 0; min-width: 0; min-height: 36px; padding: 4px 6px;
+    font-family: var(--mono); font-size: 11.5px; font-weight: 700; text-transform: uppercase;
+    background: rgba(255,250,235,0.55); color: #21170e; border: 0; border-left: 1.5px solid #4a3b26;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  }
+  .fp-mpane-tab:first-child { border-left: 0; }
+  .fp-mpane-tab.active { background: #231e18; color: #ffe49c; }
+  .fp-mpane-tab small { display: inline-block; margin-left: 4px; padding: 0 5px; background: #7c2017; color: #fff4dc; font-size: 10.5px; }
+
+  .fp-three-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+  .fp-three-pane > .fp-pane { display: none; }
+  .fp-three-pane[data-mpane="catalog"] > .fp-pane-catalog,
+  .fp-three-pane[data-mpane="unit"] > .fp-pane-unit,
+  .fp-three-pane[data-mpane="column"] > .fp-pane-column { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+  .fp-pane-catalog > .fp-pane-head, .fp-pane-unit > .fp-pane-head { display: none; }
+  .fp-class-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 5px 6px; flex-shrink: 0; }
+  .fp-class-bar::-webkit-scrollbar { display: none; }
+  .fp-cls-btn { flex-shrink: 0; min-height: 32px; }
+  .fp-catalog-scroll { flex: 1; min-height: 0; max-height: none; overflow-y: auto; }
+  .fp-inspector-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .fp-pane-column { overflow-y: auto !important; -webkit-overflow-scrolling: touch; }
+  .fp-pane-column .fp-roster-scroll { max-height: none; overflow: visible; flex: none; }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  /* landscape: faction/budget bar and pane tabs share one line */
+  #fp-body:has(> .fp-three-pane) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1.3fr) minmax(0, 1fr); padding: 6px 8px; }
+  #fp-body:has(> .fp-three-pane) > .fp-req-topbar { padding: 3px 5px; }
+  #fp-body:has(> .fp-three-pane) > .fp-three-pane { grid-column: 1 / -1; }
+  .fp-mpane-tab { min-height: 32px; }
+  .fp-side-tab { padding: 4px 6px; }
+  .fp-class-bar { padding: 4px 6px; }
+  .fp-cls-btn { min-height: 28px; }
+}
+@media (max-width: 720px), (max-height: 500px) and (min-width: 560px) {
+  /* enemy side with the Auto AI switch: tabs + switch on one line, budget below */
+  .fp-req-topbar:has(.fp-side-tabs > label) { flex-wrap: wrap; }
+  .fp-side-tabs:has(> label) { flex: 1 1 100%; }
+  .fp-req-topbar:has(.fp-side-tabs > label) .fp-budget-box { white-space: normal; }
+}
 </style>
 </head>
 <body>
@@ -7549,6 +7611,8 @@ function createBattleFromRosters(pack = SAMPLE_PACK, rosters = {}, options = {})
  */
 // Elevation tints per level 0..4: warm ochre steps over the ground art (fixed, quantised alphas; no gradients)
 const ELEV_TINTS = ['rgba(0,0,0,0)', 'rgba(214, 176, 88, 0.26)', 'rgba(222, 184, 96, 0.4)', 'rgba(230, 194, 112, 0.48)', 'rgba(236, 202, 124, 0.55)'];
+// Phone layouts of the Pre-Battle HQ (kept in step with the matching @media rules in styles.css)
+const FP_PHONE_QUERY = '(max-width: 720px), (max-height: 500px) and (min-width: 560px)';
 
 class LDF3Store {
   constructor(dbName = 'ldf3_engine_v1') {
@@ -12850,6 +12914,7 @@ class TacticalShell {
       autoEnemy: true,
       activeSide: (document.getElementById('opt-mode')?.value === 'red_ai') ? s1 : s0,
       classFilter: 'all',
+      mobilePane: 'catalog',  // phones show one requisition pane at a time: catalog | unit | column
       inspectedKey: null,
       editingRosterIdx: null, // when set, Center Inspector edits that specific requisitioned squad live!
       draftLoadouts: {},      // per-unitKey draft loadout before clicking + Requisition
@@ -13617,7 +13682,7 @@ class TacticalShell {
           <button class="fp-side-tab ${state.activeSide === sideKey ? 'active' : ''}" data-side="${sideKey}" type="button">
             <span class="fp-side-dot" style="background:${f?.palette?.primary || '#888'}"></span>
             <span>${f?.shortName || sideKey}</span>
-            <small style="opacity:0.82;font-family:var(--mono);font-size:11px">[${tag}]</small>
+            <small class="fp-side-tag" style="opacity:0.82;font-family:var(--mono);font-size:11px">[${tag}]</small>
           </button>
         `;
       };
@@ -13736,7 +13801,7 @@ class TacticalShell {
             ${vsAI && s === getEnemySide() ? `
               <label style="display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-size:12.5px;font-weight:700;cursor:pointer">
                 <input id="fp-auto-enemy-chk" type="checkbox" ${state.autoEnemy ? 'checked' : ''}>
-                Auto-Requisition Enemy AI
+                Auto<span class="fp-phone-hide">-Requisition Enemy</span> AI
               </label>
             ` : ''}
           </div>
@@ -13744,8 +13809,8 @@ class TacticalShell {
             ${editingAutoEnemy ? `
               <span>Enemy AI will auto-spend up to <strong>${cap > 0 ? cap + ' pts' : '250 pts'}</strong></span>
             ` : `
-              <span>Budget: <strong>${spent}</strong> / <strong>${cap > 0 ? cap + ' pts' : 'Unlimited'}</strong></span>
-              ${cap > 0 ? `<div class="fp-budget-bar"><div class="fp-budget-fill ${spent > cap ? 'over' : ''}" style="width:${pct}%"></div></div><span>Left: <strong>${remaining} pt</strong></span>` : ''}
+              <span><span class="fp-phone-hide">Budget: </span><strong>${spent}</strong> / <strong>${cap > 0 ? cap + ' pts' : 'Unlimited'}</strong></span>
+              ${cap > 0 ? `<div class="fp-budget-bar"><div class="fp-budget-fill ${spent > cap ? 'over' : ''}" style="width:${pct}%"></div></div><span><span class="fp-phone-hide">Left: </span><strong>${remaining} pt</strong><span class="fp-phone-only"> left</span></span>` : ''}
             `}
           </div>
         </div>
@@ -13760,9 +13825,14 @@ class TacticalShell {
             <button id="fp-switch-manual-enemy" class="btn" type="button">Customize Enemy Force Manually</button>
           </div>
         ` : `
-          <div class="fp-three-pane">
+          <div class="fp-mpane-tabs" role="tablist">
+            <button class="fp-mpane-tab ${state.mobilePane === 'catalog' ? 'active' : ''}" data-mpane="catalog" type="button">Catalog</button>
+            <button class="fp-mpane-tab ${state.mobilePane === 'unit' ? 'active' : ''}" data-mpane="unit" type="button">${insp ? (insp.shortName || insp.name || 'Unit').replace(/\s*\(.*\)$/, '') : 'Unit'}</button>
+            <button class="fp-mpane-tab ${state.mobilePane === 'column' ? 'active' : ''}" data-mpane="column" type="button">Column <small>${state.rosters[s].length}</small></button>
+          </div>
+          <div class="fp-three-pane" data-mpane="${state.mobilePane}">
             <!-- Left: Unit Catalog -->
-            <div class="fp-pane">
+            <div class="fp-pane fp-pane-catalog">
               <div class="fp-pane-head">
                 <span>${fac?.shortName || s} Catalog (${visibleUnits.length})</span>
                 <span>${state.era === 'all' ? 'ALL ERAS' : ((pack.eras || []).find(e => e.key === state.era)?.name?.split(' — ')[0] || state.era).toUpperCase()}</span>
@@ -13812,7 +13882,7 @@ class TacticalShell {
             </div>
 
             <!-- Center: Live Portrait & Stat Inspector -->
-            <div class="fp-pane">
+            <div class="fp-pane fp-pane-unit">
               <div class="fp-pane-head">
                 <span>1936 Unit Inspector</span>
                 <span>DOSSIER PREVIEW</span>
@@ -13823,7 +13893,7 @@ class TacticalShell {
             </div>
 
             <!-- Right: Requisitioned Column -->
-            <div class="fp-pane">
+            <div class="fp-pane fp-pane-column">
               <div class="fp-pane-head">
                 <span>Requisitioned Column (${state.rosters[s].length})</span>
                 <span>${spent} PTS</span>
@@ -13909,11 +13979,16 @@ class TacticalShell {
       body.querySelectorAll('[data-cls]').forEach(btn => {
         btn.onclick = () => { state.classFilter = btn.dataset.cls; render(true); };
       });
+      const isPhoneReq = () => window.matchMedia(FP_PHONE_QUERY).matches;
+      body.querySelectorAll('.fp-mpane-tab').forEach(btn => {
+        btn.onclick = () => { state.mobilePane = btn.dataset.mpane; render(); body.scrollTop = 0; };
+      });
       body.querySelectorAll('[data-inspect]').forEach(el => {
         el.onclick = (e) => {
           if (e.target.closest('button')) return;
           state.editingRosterIdx = null;
           state.inspectedKey = el.dataset.inspect;
+          if (isPhoneReq()) state.mobilePane = 'unit';
           render();
         };
       });
@@ -13923,6 +13998,7 @@ class TacticalShell {
           if (state.rosters[s][idx]) {
             state.editingRosterIdx = idx;
             state.inspectedKey = state.rosters[s][idx].key;
+            if (isPhoneReq()) state.mobilePane = 'unit';
             render();
           }
         };
