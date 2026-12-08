@@ -1546,6 +1546,24 @@ button, select, input {
   .fp-side-tabs:has(> label) { flex: 1 1 100%; }
   .fp-req-topbar:has(.fp-side-tabs > label) .fp-budget-box { white-space: normal; }
 }
+
+/* Battle Setup on portrait phones: the map preview folds into one bar (remembered), tabs stay pinned */
+.fp-preview-toggle { display: none; }
+@media (max-width: 720px) {
+  .fp-preview-toggle {
+    display: flex; align-items: center; gap: 7px; width: 100%; min-height: 34px; padding: 4px 8px;
+    background: #231e18; color: #ffe49c; border: 0; cursor: pointer; text-align: left;
+    font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .fp-pt-sum { margin-left: auto; color: #d6ccb4; text-transform: none; letter-spacing: 0; font-weight: 400;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .fp-preview-card.collapsed { padding: 0; gap: 0; }
+  .fp-preview-card.collapsed > :not(.fp-preview-toggle) { display: none; }
+  .fp-setup-main { gap: 8px; grid-template-columns: minmax(0, 1fr); }
+  .fp-setup-main > * { min-width: 0; }
+  .fp-pt-arrow, .fp-pt-label { flex-shrink: 0; white-space: nowrap; }
+  .fp-setup-tabs { position: sticky; top: -10px; z-index: 2; background: var(--paper, #e9dcbc); }
+}
 </style>
 </head>
 <body>
@@ -13351,7 +13369,12 @@ class TacticalShell {
             </div>
             </div>
           </div>
-          <div class="fp-setup-card fp-preview-card">
+          <div class="fp-setup-card fp-preview-card ${this.prefs.fpPreviewOpen === false ? 'collapsed' : ''}">
+            <button type="button" class="fp-preview-toggle" aria-expanded="${this.prefs.fpPreviewOpen !== false}">
+              <span class="fp-pt-arrow">${this.prefs.fpPreviewOpen === false ? '&#9656;' : '&#9662;'}</span>
+              <span class="fp-pt-label">Map Preview</span>
+              <span class="fp-pt-sum">${archName} &middot; ${state.size} &middot; #${state.seed}</span>
+            </button>
             <div class="fp-preview-canvas-wrap">
               <canvas id="fp-map-preview" width="420" height="270"></canvas>
             </div>
@@ -13626,6 +13649,8 @@ class TacticalShell {
           metaEl.textContent = detail;
         }
       }
+      const prevToggle = body.querySelector('.fp-preview-toggle');
+      if (prevToggle) prevToggle.onclick = () => { this.prefs.fpPreviewOpen = this.prefs.fpPreviewOpen === false; this.savePrefs(); render(); };
       const elevNumChk = body.querySelector('#fp-show-elev-nums');
       if (elevNumChk) elevNumChk.onchange = (e) => { state.showPreviewElevNums = e.target.checked; render(); };
       body.querySelector('#fp-size').onchange = (e) => { state.size = e.target.value; render(); };
