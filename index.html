@@ -3398,7 +3398,8 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   }
 
   // 6. Light Tactical Fortifications ONLY on natural chokepoints
-  const canDig = (c, r) => c >= 3 && c <= width - 4 && r >= 1 && r <= height - 2 && getMapCell(map, c, r)?.terrain === 'open';
+  const canDig = (c, r, loose = false) => c >= 3 && c <= width - 4 && r >= 1 && r <= height - 2
+    && (getMapCell(map, c, r)?.terrain === 'open' || (loose && getMapCell(map, c, r)?.terrain === 'scrub'));
   const trenchCands = [];
   for (let r = 1; r < height - 1; r++) {
     for (let c = 3; c <= width - 4; c++) {
@@ -3415,32 +3416,58 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     }
   }
   trenchCands.sort((a, b) => b.sc - a.sc);
+  // Backups after the chokepoints, for when those run out: any diggable hex in the middle band,
+  // preferring high ground and hexes beside cover (drawn from trenchRng so other features keep their seeds)
+  if (TRENCH_LVL.lines > 0) {
+    const have = new Set(trenchCands.map(t => `${t.c},${t.r}`));
+    const extra = [];
+    for (let r = 1; r < height - 1; r++) {
+      for (let c = 3; c <= width - 4; c++) {
+        if (!canDig(c, r, true) || have.has(`${c},${r}`)) continue;
+        const cell = getMapCell(map, c, r);
+        const nearCover = hexNeighbors(c, r, width, height).some(n => (getTerrainDef(getMapCell(map, n.c, n.r)?.terrain, pack).cover || 0) > 0);
+        extra.push({ c, r, loose: true, sc: (cell.terrain === 'scrub' ? -0.7 : 0) + (cell.elev || 0) * 0.8 + (nearCover ? 0.6 : 0) - Math.abs(c - (width - 1) / 2) / width + trenchRng.next() * 0.5 });
+      }
+    }
+    extra.sort((a, b) => b.sc - a.sc);
+    trenchCands.push(...extra);
+  }
   const placedTrenchCenters = [];
-  for (const cand of trenchCands) {
-    if (placedTrenchCenters.length >= TRENCH_LVL.lines) break;
-    if (placedTrenchCenters.some(p => hexDistance(p, cand) < TRENCH_LVL.gap)) continue;
-    if (!canDig(cand.c, cand.r)) continue;
+  const digLine = (cand, lineLen, loose) => {
+    // grow from both ends along the N–S directions so the line faces east/west
     const line = [cand];
     const inLine = new Set([`${cand.c},${cand.r}`]);
-    const lineLen = placedTrenchCenters.length === 0 ? TRENCH_LVL.len[0] : trenchRng.int(TRENCH_LVL.len[0], TRENCH_LVL.len[1]);
     for (let step = 1; step < lineLen; step++) {
-      const tip = line[line.length - 1];
-      let bestN = null, bestNSc = -1;
-      for (const d of [1, 2, 4, 5]) {
-        const nb = hexNeighbor(tip.c, tip.r, d);
-        if (!canDig(nb.c, nb.r) || inLine.has(`${nb.c},${nb.r}`)) continue;
-        const touches = hexNeighbors(nb.c, nb.r, width, height).filter(x => inLine.has(`${x.c},${x.r}`)).length;
-        if (touches !== 1) continue;
-        const nsc = ((getMapCell(map, nb.c, nb.r).elev || 0) === (getMapCell(map, tip.c, tip.r).elev || 0) ? 2 : 0) + rng.next();
-        if (nsc > bestNSc) { bestNSc = nsc; bestN = nb; }
+      let best = null, bestSc = -1, bestAtHead = false;
+      for (const [tip, atHead] of [[line[line.length - 1], false], [line[0], true]]) {
+        for (const d of [1, 2, 4, 5]) {
+          const nb = hexNeighbor(tip.c, tip.r, d);
+          if (!canDig(nb.c, nb.r, loose) || inLine.has(`${nb.c},${nb.r}`)) continue;
+          const touches = hexNeighbors(nb.c, nb.r, width, height).filter(x => inLine.has(`${x.c},${x.r}`)).length;
+          if (touches !== 1) continue;
+          const nsc = ((getMapCell(map, nb.c, nb.r).elev || 0) === (getMapCell(map, tip.c, tip.r).elev || 0) ? 2 : 0)
+            + (getMapCell(map, nb.c, nb.r).terrain === 'open' ? 0.5 : 0) + trenchRng.next();
+          if (nsc > bestSc) { bestSc = nsc; best = nb; bestAtHead = atHead; }
+        }
       }
-      if (!bestN) break;
-      line.push(bestN);
-      inLine.add(`${bestN.c},${bestN.r}`);
+      if (!best) break;
+      if (bestAtHead) line.unshift(best); else line.push(best);
+      inLine.add(`${best.c},${best.r}`);
     }
-    if (line.length >= 2) {
-      for (const h of line) getMapCell(map, h.c, h.r).terrain = 'trench';
-      placedTrenchCenters.push(cand);
+    return line;
+  };
+  // Relax the spacing step by step if the level's line count is not met
+  for (let gap = TRENCH_LVL.gap; gap >= 3 && placedTrenchCenters.length < TRENCH_LVL.lines; gap--) {
+    for (const cand of trenchCands) {
+      if (placedTrenchCenters.length >= TRENCH_LVL.lines) break;
+      if (placedTrenchCenters.some(p => hexDistance(p, cand) < gap)) continue;
+      if (!canDig(cand.c, cand.r, cand.loose)) continue;
+      const lineLen = placedTrenchCenters.length === 0 ? TRENCH_LVL.len[0] : trenchRng.int(TRENCH_LVL.len[0], TRENCH_LVL.len[1]);
+      const line = digLine(cand, lineLen, true);
+      if (line.length >= 2) {
+        for (const h of line) getMapCell(map, h.c, h.r).terrain = 'trench';
+        placedTrenchCenters.push(cand);
+      }
     }
   }
 
