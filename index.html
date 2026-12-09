@@ -7318,8 +7318,13 @@ function runAITurn(engine, profileKey = null) {
       : (isEngAtk ? Math.min(0.95, (profile.aggression || 0.5) + 0.18) : (profile.aggression || 0.5));
     const effCoverW = isEngDef ? (profile.coverWeight || 1.0) * 1.45 : (profile.coverWeight || 1.0);
 
+    // Close-range fighters (SMG squads with no longer-reaching kit): their long shots are weak, so they
+    // move up first and fire from close range, unless something is already in their close band
+    const closeFighter = spec.unitClass === 'inf' && (spec.closeRange || 1) >= 2 && (spec.longMod ?? -1) <= -2;
+    const nearestEnemy = () => getEnemies().reduce((m, e) => Math.min(m, hexDistance(unit, e)), 99);
+
     // Defensive units prefer firing before moving
-    if (effAgg < 0.4 || isEngDef) {
+    if ((effAgg < 0.4 || isEngDef) && (!closeFighter || isEngDef || nearestEnemy() <= spec.closeRange)) {
       tryBestFire();
     }
 
@@ -7354,7 +7359,12 @@ function runAITurn(engine, profileKey = null) {
           const support = cls === 'mg' || cls === 'mrt' || cls === 'gun';
           if (support) tacticalBonus -= adjSteady * 4 + adjShaken * 2;
           else if (cls === 'inf') tacticalBonus += -adjSteady * 2.6 * (1.2 - effAgg) + Math.min(1, adjShaken) * 1.6;
-          if (inRange && (spec.fp || 0) > 0) tacticalBonus += support ? 2.0 : 0.8;
+          if (closeFighter) {
+            // SMG squads want to end 2 hexes from the nearest enemy (Close Range, out of assault reach)
+            const dNear = enemies.reduce((m, en) => Math.min(m, hexDistance(dest, en)), 99);
+            if (dNear >= 2 && dNear <= spec.closeRange) tacticalBonus += 2.6;
+            else if (dNear === spec.closeRange + 1) tacticalBonus += 1.0;
+          } else if (inRange && (spec.fp || 0) > 0) tacticalBonus += support ? 2.0 : 0.8;
           if (support) tacticalBonus += Math.min(goalDist, Math.min(4, Math.max(1, range - 1))) * (1.2 + effAgg * 1.8) * 0.8;
           let crowd = 0;
           for (const f of engine.units) {
