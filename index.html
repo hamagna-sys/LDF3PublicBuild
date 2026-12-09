@@ -2110,12 +2110,19 @@ const SAMPLE_TERRAIN = {
   }
 };
 
+// hidden: kept for tests/tuning but not offered in the game (Balanced is the baseline being tuned)
 const BUILTIN_AI_PROFILES = {
   balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4 },
-  aggressive: { key: 'aggressive', name: 'Aggressive', aggression: 0.9, flankWeight: 0.5,  coverWeight: 0.2, transportUnloadDist: 2 },
-  defensive:  { key: 'defensive',  name: 'Defensive',  aggression: 0.2, flankWeight: 0.2,  coverWeight: 0.9, transportUnloadDist: 6 },
-  flanker:    { key: 'flanker',    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 }
+  aggressive: { key: 'aggressive', hidden: true, name: 'Aggressive', aggression: 0.9, flankWeight: 0.5,  coverWeight: 0.2, transportUnloadDist: 2 },
+  defensive:  { key: 'defensive', hidden: true,  name: 'Defensive',  aggression: 0.2, flankWeight: 0.2,  coverWeight: 0.9, transportUnloadDist: 6 },
+  flanker:    { key: 'flanker', hidden: true,    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 }
 };
+
+// AI profile a player can pick: a hidden or unknown key falls back to Balanced
+function playableAIProfile(pack, key) {
+  const profs = pack?.aiProfiles || BUILTIN_AI_PROFILES;
+  return (key && profs[key] && !profs[key].hidden) ? key : 'balanced';
+}
 
 const BUILTIN_MAP_ARCHETYPES = [
   {
@@ -11210,6 +11217,7 @@ class TacticalShell {
     const aiSel = document.getElementById('opt-ai');
     aiSel.innerHTML = '';
     for (const [k, prof] of Object.entries(pack.aiProfiles || BUILTIN_AI_PROFILES)) {
+      if (prof.hidden) continue;
       const opt = document.createElement('option');
       opt.value = k;
       opt.textContent = prof.name || k;
@@ -11370,7 +11378,7 @@ class TacticalShell {
     const seed = opts.seed != null ? opts.seed : (Number(document.getElementById('opt-seed').value) || 42);
 
     this.gameMode = opts.gameMode || document.getElementById('opt-mode').value || 'blue_ai';
-    this.aiProfile = opts.aiProfile || document.getElementById('opt-ai').value || 'balanced';
+    this.aiProfile = playableAIProfile(this.activePack, opts.aiProfile || document.getElementById('opt-ai').value || 'balanced');
     this.aiPaused = false;
     this.editorMode = false;
     this.deployPhase = null;
@@ -11431,7 +11439,7 @@ class TacticalShell {
     this.combatLog = [];
     this.engine = GameEngine.fromSnapshot(this.initialBattleSnapshot, this.activePack);
     this.gameMode = this.initialBattleSnapshot.gameMode || this.gameMode;
-    this.aiProfile = this.initialBattleSnapshot.aiProfile || this.aiProfile;
+    this.aiProfile = playableAIProfile(this.activePack, this.initialBattleSnapshot.aiProfile || this.aiProfile);
     document.getElementById('menu-drawer')?.classList.remove('open');
     document.getElementById('victory-overlay')?.classList.remove('open');
     this.onBattleInitialized(false, { preserveInitialSnapshot: true });
@@ -11558,7 +11566,7 @@ class TacticalShell {
       await this.activatePack(pack, false);
     }
     this.gameMode = snap.gameMode || 'blue_ai';
-    this.aiProfile = snap.aiProfile || 'balanced';
+    this.aiProfile = playableAIProfile(this.activePack, snap.aiProfile || 'balanced');
     document.getElementById('opt-mode').value = this.gameMode;
     document.getElementById('opt-ai').value = this.aiProfile;
     this.editorMode = false;
@@ -13103,7 +13111,7 @@ class TacticalShell {
       deployMode: 'manual',      // manual | auto (Pre-Battle Manual Deployment default)
       gameMode: document.getElementById('opt-mode')?.value || this.gameMode || 'blue_ai',
       playerFaction: (document.getElementById('opt-mode')?.value === 'red_ai') ? s1 : s0,
-      aiProfile: document.getElementById('opt-ai')?.value || this.aiProfile || 'balanced',
+      aiProfile: playableAIProfile(this.activePack, document.getElementById('opt-ai')?.value || this.aiProfile),
       mapMode: document.getElementById('opt-map-mode')?.value || 'naturalistic',
       region: pack.naturalRegions?.[0]?.key || null, // pack.naturalRegions key (Naturalistic only)
       naturalOpts: { hills: 'auto', hillCount: 'auto', woods: 'auto', water: 'river', roads: 'yes', villages: 'auto', trenches: 'auto', ...(pack.naturalRegions?.[0]?.settings || {}) },
@@ -13406,7 +13414,7 @@ class TacticalShell {
               <div class="field-row">
               <label for="fp-ai">AI Doctrine</label>
               <select id="fp-ai">
-                ${Object.entries(aiProfiles).map(([k, p]) => `<option value="${k}" ${state.aiProfile === k ? 'selected' : ''}>${p.name}</option>`).join('')}
+                ${Object.entries(aiProfiles).filter(([, p]) => !p.hidden).map(([k, p]) => `<option value="${k}" ${state.aiProfile === k ? 'selected' : ''}>${p.name}</option>`).join('')}
               </select>
             </div>
               <div class="field-row">
@@ -14389,7 +14397,7 @@ class TacticalShell {
         // Sync Step 1 battle settings back to HQ menu inputs
         const [w, h] = (state.size || '16x12').split('x').map(Number);
         this.gameMode = state.gameMode;
-        this.aiProfile = state.aiProfile;
+        this.aiProfile = playableAIProfile(this.activePack, state.aiProfile);
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
         setVal('opt-mode', state.gameMode);
         setVal('opt-ai', state.aiProfile);
