@@ -8571,7 +8571,13 @@ class Canvas2DRenderer {
           ctx.closePath();
           ctx.stroke();
           this.drawCellDecals(ctx, cell, pos, pack);
-          if (['trench', 'barricade', 'woods'].includes(cell.terrain)) this.drawTerrainFeature25D(ctx, cell, pos, tDef, pack);
+          if (['trench', 'woods'].includes(cell.terrain)) this.drawTerrainFeature25D(ctx, cell, pos, tDef, pack);
+          if (cell.terrain === 'barricade') {
+            // village roads are straight east-west or north-south bands (drawVillageGround): sit on the
+            // band and block across it (a north-south lane runs between two hex columns)
+            const at = this.villageRoadAt?.get(hexKey(c, r));
+            this.drawBarricadeProp(ctx, at ? { x: at.x, y: pos.y } : pos, tDef, at && at.ew && !at.ns ? Math.PI / 2 : 0);
+          }
           continue;
         }
 
@@ -9181,6 +9187,17 @@ class Canvas2DRenderer {
       return [a, z];
     };
     const isLaneLink = ([a0, z0]) => a0.lane || z0.lane;
+    // where each road / lane hex's band runs, for props drawn later (barricades across the band)
+    this.villageRoadAt = new Map();
+    for (const cl of roadCells) { const a = anchor.get(cl); this.villageRoadAt.set(hexKey(cl.c, cl.r), { x: a.x, y: a.y, ew: false, ns: false }); }
+    for (const L of links) {
+      const [a, z] = linkPts(L);
+      for (const cl of L) {
+        const m = this.villageRoadAt.get(hexKey(cl.c, cl.r));
+        if (!m) continue;
+        if (a.y === z.y) m.ew = true; else m.ns = true;
+      }
+    }
     for (const pass of [0, 1]) {
       for (const L of links) {
         const lane = isLaneLink(L), cfg = lane ? v.lane : v.road;
@@ -9621,6 +9638,18 @@ class Canvas2DRenderer {
     return m;
   }
 
+  /** The barricade prop across a road; the sprite runs left to right, `ang` turns it. */
+  drawBarricadeProp(ctx, pos, tDef, ang) {
+    const bImg = this.assets.get(tDef.spriteVariants?.[0] || 't_barricade_1');
+    if (!bImg) return;
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    ctx.rotate(ang);
+    const bw = 34, bh = bw * (bImg.height / Math.max(1, bImg.width));
+    ctx.drawImage(bImg, -bw * 0.5, -bh * 0.5, bw, bh);
+    ctx.restore();
+  }
+
   drawConnectedTerrain(ctx, cell, pos, tDef, pack, map) {
     let mask = cell.connectMask || 0;
     const wideWater = this.isWideWater(map, cell);
@@ -9672,18 +9701,7 @@ class Canvas2DRenderer {
       else if (roadMask) {
         for (let d = 0; d < 6; d++) if (roadMask & (1 << d)) { roadAng = d * (Math.PI / 3); break; }
       }
-      const bRef = tDef.spriteVariants?.[0] || 't_barricade_1';
-      const bImg = this.assets.get(bRef);
-      if (bImg) {
-        ctx.save();
-        ctx.translate(pos.x, pos.y);
-        // t_barricade_1 runs horizontally left-to-right; rotate +90deg from road axis to block the road!
-        ctx.rotate(roadAng + Math.PI / 2);
-        const bw = 34;
-        const bh = bw * (bImg.height / Math.max(1, bImg.width));
-        ctx.drawImage(bImg, -bw * 0.5, -bh * 0.5, bw, bh);
-        ctx.restore();
-      }
+      this.drawBarricadeProp(ctx, pos, tDef, roadAng + Math.PI / 2);
       return;
     }
 
