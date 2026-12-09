@@ -6965,6 +6965,8 @@ class GameEngine {
   endTurn() {
     const events = [];
     if (this.winner) return events;
+    // AI memory of the enemy (src/ai.js): what each side has seen by the end of this side's turn
+    if (typeof aiUpdateIntel === 'function') for (const sd of this.sides) aiUpdateIntel(this, sd);
 
     const prevSide = this.activeSide;
     this.activeSideIndex = (this.activeSideIndex + 1) % this.sides.length;
@@ -7164,7 +7166,8 @@ class GameEngine {
       attackerSide: this.attackerSide,
       defenderSide: this.defenderSide,
       firstSideIndex: this.firstSideIndex || 0,
-      westSideIdx: this.westSideIdx || 0
+      westSideIdx: this.westSideIdx || 0,
+      aiState: JSON.parse(JSON.stringify(this.aiState || {}))
     };
   }
 
@@ -7195,6 +7198,7 @@ class GameEngine {
     engine.startingForcePoints = JSON.parse(JSON.stringify(snapshot.startingForcePoints || {}));
     engine.winner = snapshot.winner || null;
     engine.victoryReason = snapshot.victoryReason || null;
+    engine.aiState = JSON.parse(JSON.stringify(snapshot.aiState || {}));
     recomputeEdgeMasks(engine.map, pack);
     return engine;
   }
@@ -7739,6 +7743,355 @@ function createBattleFromRosters(pack = SAMPLE_PACK, rosters = {}, options = {})
 }
 
 // ENGINE-END
+// AI-START ===================================================================================
+// Planning AI (docs/AI_OVERHAUL.md). Stage 1: reading the ground and knowing the enemy.
+// Nothing here changes how the game plays yet: the current AI (runAITurn) still makes every decision.
+// Everything is deterministic (no random numbers) and works from the engine's state only.
+
+const AI_GROUND = {
+  fireRange: 6,          // fields of fire: hexes counted within this range (rifle / MG reach)
+  exposureRange: 6,      // approaches: open hexes seen from this far around an objective count as exposed
+  exposureWeight: 2.6,   // extra path cost for a fully exposed hex
+  openWeight: 0.9,       // extra path cost for a hex with no cover at all (anywhere on the route)
+  routesPerObjective: 3,
+  keyTerrainMax: 8,
+  guessWeight: 0.35,     // threat from a guessed (unseen) defender position, relative to a known unit
+  lastSeenDecay: 0.7     // threat from a last-seen enemy fades by this factor per turn since it was seen
+};
+
+function aiHexIndex(map, c, r) { return r * map.width + c; }
+
+// Chance that 2d6 >= n, in 0..1
+function aiProb2d6(n) {
+  if (n <= 2) return 1;
+  if (n > 12) return 0;
+  let ways = 0;
+  for (let a = 1; a <= 6; a++) for (let b = 1; b <= 6; b++) if (a + b >= n) ways++;
+  return ways / 36;
+}
+
+// Which map edge a side deploys from: 0 = west (col 0), 1 = east
+function aiSideEdge(engine, side) {
+  const idx = engine.sides.indexOf(side);
+  return idx === (engine.westSideIdx || 0) ? 0 : 1;
+}
+
+function aiCellDefensibility(engine, cell) {
+  const def = getTerrainDef(cell.terrain, engine.pack);
+  if (def.impassable) return null;
+  const stories = cell.terrain === 'building' ? Math.max(0, (cell.stories || 1) - 1) : 0;
+  return (def.cover || 0) * 1.0 + (cell.elev || 0) * 0.45 + stories * 0.35;
+}
+
+/**
+ * Ground analysis, computed once per map (cached on the engine; recomputed if the map changes size or
+ * terrain, e.g. after demolition). Side-neutral except the approaches, which are worked out from each side's
+ * deployment edge to each objective.
+ *   defense[i]  0..1   how good a hex is to fight from (cover, height, floors)
+ *   fire[i]     0..1   how much of the ground within fireRange a unit there can see
+ *   approaches  { side: { objectiveIndex: [ { path, cost, exposed, flank } ] } }
+ *   keyTerrain  [ { c, r, kind, score, objective } ]   kind: overwatch | strongpoint | crossing | chokepoint
+ */
+function aiAnalyseGround(engine) {
+  const sig = aiMapSignature(engine.map);
+  if (engine._aiGround && engine._aiGround.sig === sig) return engine._aiGround;
+  const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const map = engine.map, W = map.width, H = map.height, N = W * H, pack = engine.pack;
+  const cellAt = (c, r) => engine.getCell(c, r);
+  const passable = new Uint8Array(N);
+  const defense = new Float32Array(N);
+  let defMax = 0.001;
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c, d = aiCellDefensibility(engine, cellAt(c, r));
+    if (d === null) continue;
+    passable[i] = 1; defense[i] = d; defMax = Math.max(defMax, d);
+  }
+  for (let i = 0; i < N; i++) defense[i] /= defMax;
+
+  // Fields of fire: line of sight is symmetric, so each pair is traced once
+  const R = AI_GROUND.fireRange;
+  const seen = new Uint16Array(N);
+  const losPairs = new Map(); // packed pair -> visible (kept for exposure below)
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c;
+    if (!passable[i]) continue;
+    for (let r2 = Math.max(0, r - R); r2 <= Math.min(H - 1, r + R); r2++) {
+      for (let c2 = Math.max(0, c - R - 1); c2 <= Math.min(W - 1, c + R + 1); c2++) {
+        const j = r2 * W + c2;
+        if (j <= i) continue;
+        const d = hexDistance({ c, r }, { c: c2, r: r2 });
+        if (d < 1 || d > R) continue;
+        const v = hasLOS(map, { c, r }, { c: c2, r: r2 }, 0, 0, pack);
+        losPairs.set(i * N + j, v);
+        if (v) { seen[i]++; if (passable[j]) seen[j]++; }
+      }
+    }
+  }
+  const seeLOS = (i, j) => (i === j ? true : losPairs.get(i < j ? i * N + j : j * N + i) || false);
+  let seenMax = 1, seenMin = Infinity;
+  for (let i = 0; i < N; i++) if (passable[i]) { seenMax = Math.max(seenMax, seen[i]); seenMin = Math.min(seenMin, seen[i]); }
+  const fire = new Float32Array(N);
+  for (let i = 0; i < N; i++) if (passable[i]) fire[i] = (seen[i] - seenMin) / Math.max(1, seenMax - seenMin);
+
+  // Exposure around each objective: share of good defensive hexes near it that can see a hex
+  const objectives = engine.objectives || [];
+  // Posts: where defenders of an objective are likely to fight from: good positions within 3 hexes of it
+  const exposureFor = objectives.map(o => {
+    const posts = [];
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      if (passable[i] && hexDistance(o, { c, r }) <= 3 && defense[i] >= 0.3) posts.push(i);
+    }
+    const oi = o.r * W + o.c;
+    if (!posts.includes(oi) && passable[oi]) posts.push(oi);
+    const exp = new Float32Array(N);
+    for (let j = 0; j < N; j++) {
+      if (!passable[j]) continue;
+      let n = 0;
+      const pj = { c: j % W, r: Math.floor(j / W) };
+      for (const p of posts) {
+        const pp = { c: p % W, r: Math.floor(p / W) };
+        if (hexDistance(pp, pj) <= AI_GROUND.exposureRange && seeLOS(p, j)) n++;
+      }
+      // cover on the hex itself softens exposure
+      exp[j] = posts.length ? (n / posts.length) * (1 - 0.6 * defense[j]) : 0;
+    }
+    return exp;
+  });
+
+  // Approaches: cheapest covered routes from a side's edge to each objective (Dijkstra, then penalise the
+  // route found and search again for alternatives)
+  const infSpec = { unitClass: 'inf' };
+  const approaches = {};
+  engine._aiDefenseTmp = defense;
+  for (const side of engine.sides) {
+    const edge = aiSideEdge(engine, side);
+    approaches[side] = {};
+    objectives.forEach((o, oi) => {
+      const penalty = new Float32Array(N);
+      const routes = [];
+      for (let k = 0; k < AI_GROUND.routesPerObjective; k++) {
+        const route = aiRoute(engine, edge, o, exposureFor[oi], penalty, infSpec, passable);
+        if (!route) break;
+        // skip near-duplicates of a route already found
+        const set = new Set(route.path.map(p => p.r * W + p.c));
+        const dup = routes.some(rt => {
+          let same = 0;
+          for (const p of rt.path) if (set.has(p.r * W + p.c)) same++;
+          return same / Math.max(1, Math.min(rt.path.length, route.path.length)) > 0.7;
+        });
+        for (const p of route.path) {
+          penalty[p.r * W + p.c] += 2.5;
+          for (const n of hexNeighbors(p.c, p.r, W, H)) penalty[n.r * W + n.c] += 1.0;
+        }
+        if (!dup) routes.push(route);
+      }
+      // flank: the route's last stretch arrives from a different direction than straight from the edge
+      const edgeDir = edge === 0 ? 0 : 3;
+      for (const rt of routes) {
+        const from = rt.path[Math.max(0, rt.path.length - 4)];
+        const dir = directionToTarget(from, o, edgeDir);
+        rt.flank = facingDiff(dir, edgeDir) >= 2;
+      }
+      approaches[side][oi] = routes;
+    });
+  }
+
+  delete engine._aiDefenseTmp;
+
+  // Key terrain
+  const cand = [];
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c;
+    if (!passable[i]) continue;
+    const cell = cellAt(c, r);
+    const near = objectives.map((o, oi) => ({ oi, d: hexDistance(o, { c, r }) })).sort((a, b) => a.d - b.d)[0];
+    const elev = cell.elev || 0;
+    // overwatch: high, wide view, and sees an objective
+    const seesObj = objectives.some(o => hexDistance(o, { c, r }) <= R && seeLOS(i, o.r * W + o.c));
+    if (elev >= 1 && seesObj) cand.push({ c, r, kind: 'overwatch', score: fire[i] * 0.7 + elev * 0.15 + defense[i] * 0.3, objective: near?.oi ?? null });
+    // strongpoint: best fighting position next to an objective
+    if (near && near.d <= 1 && defense[i] >= 0.5) cand.push({ c, r, kind: 'strongpoint', score: defense[i] + 0.2, objective: near.oi });
+    // crossings: bridges and fords
+    if (cell.terrain === 'bridge' || cell.terrain === 'ford') cand.push({ c, r, kind: 'crossing', score: 1.2, objective: near?.oi ?? null });
+  }
+  // choke points: hexes many approach routes squeeze through (away from the objectives themselves)
+  const use = new Map();
+  for (const side of Object.keys(approaches)) for (const routes of Object.values(approaches[side])) for (const rt of routes) {
+    for (const p of rt.path.slice(2, -2)) { const i = p.r * W + p.c; use.set(i, (use.get(i) || 0) + 1); }
+  }
+  const totalRoutes = Object.values(approaches).reduce((a, s) => a + Object.values(s).reduce((b, rs) => b + rs.length, 0), 0);
+  for (const [i, n] of use) {
+    if (n >= Math.max(3, totalRoutes * 0.3)) {
+      const c = i % W, r = Math.floor(i / W);
+      if (cellAt(c, r).terrain !== 'bridge') cand.push({ c, r, kind: 'chokepoint', score: n / totalRoutes + 0.3, objective: null });
+    }
+  }
+  cand.sort((a, b) => b.score - a.score || a.r - b.r || a.c - b.c);
+  const keyTerrain = [];
+  for (const k of cand) {
+    if (keyTerrain.length >= AI_GROUND.keyTerrainMax) break;
+    if (keyTerrain.some(x => hexDistance(x, k) < 2)) continue;
+    keyTerrain.push({ ...k, score: Math.round(k.score * 100) / 100 });
+  }
+
+  const t1 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  engine._aiGround = { sig, width: W, height: H, passable, defense, fire, exposure: exposureFor, approaches, keyTerrain, ms: Math.round((t1 - t0) * 10) / 10 };
+  return engine._aiGround;
+}
+
+function aiMapSignature(map) {
+  let h = map.width * 131 + map.height;
+  for (const cell of map.cells || []) {
+    const s = (cell.terrain || '') + (cell.elev || 0) + (cell.stories || 0);
+    for (let k = 0; k < s.length; k++) h = (h * 31 + s.charCodeAt(k)) >>> 0;
+  }
+  return h;
+}
+
+function aiRoute(engine, edge, goal, exposure, penalty, spec, passable) {
+  const map = engine.map, W = map.width, H = map.height, N = W * H;
+  const dist = new Float64Array(N).fill(Infinity);
+  const prev = new Int32Array(N).fill(-1);
+  const done = new Uint8Array(N);
+  const startCol = edge === 0 ? 0 : W - 1;
+  for (let r = 0; r < H; r++) {
+    const i = r * W + startCol;
+    if (passable[i]) dist[i] = 0;
+  }
+  const gi = goal.r * W + goal.c;
+  // simple O(N^2) Dijkstra: N is about 200, so this is cheap and fully deterministic
+  for (;;) {
+    let u = -1, best = Infinity;
+    for (let i = 0; i < N; i++) if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+    if (u < 0 || u === gi) break;
+    done[u] = 1;
+    const uc = u % W, ur = Math.floor(u / W);
+    const from = engine.getCell(uc, ur);
+    for (const n of hexNeighbors(uc, ur, W, H)) {
+      const v = n.r * W + n.c;
+      if (done[v] || !passable[v]) continue;
+      const step = stepMoveCost(from, engine.getCell(n.c, n.r), spec, engine.pack);
+      if (!isFinite(step)) continue;
+      // infantry prefer to move from cover to cover all the way, not only near the objective
+      const open = 1 - (engine._aiDefenseTmp ? engine._aiDefenseTmp[v] : 0);
+      const cost = best + step + exposure[v] * AI_GROUND.exposureWeight + open * AI_GROUND.openWeight + penalty[v];
+      if (cost < dist[v]) { dist[v] = cost; prev[v] = u; }
+    }
+  }
+  if (!isFinite(dist[gi])) return null;
+  const path = [];
+  let exposed = 0;
+  for (let i = gi; i >= 0; i = prev[i]) {
+    path.push({ c: i % W, r: Math.floor(i / W) });
+    if (exposure[i] >= 0.35) exposed++;
+  }
+  path.reverse();
+  return { path, cost: Math.round(dist[gi] * 10) / 10, exposed };
+}
+
+// ---- What the AI knows about the enemy (fog of war) ----
+// engine.aiState[side].lastSeen[unitId] = { c, r, turn, key, steps }: where an enemy unit was last spotted.
+// Saved with the battle (see exportSnapshot / fromSnapshot).
+
+function aiUpdateIntel(engine, side) {
+  engine.aiState ??= {};
+  const st = engine.aiState[side] ??= { lastSeen: {} };
+  const { spottedUnitIds } = engine.computeSideVisibility(side);
+  for (const u of engine.units) {
+    if (u.side === side) continue;
+    if (!u.alive) { delete st.lastSeen[u.id]; continue; }
+    if (u.loadedInId === null && spottedUnitIds.has(u.id)) {
+      st.lastSeen[u.id] = { c: u.c, r: u.r, turn: engine.turn, key: u.key, steps: u.steps };
+    }
+  }
+  return st;
+}
+
+/**
+ * The enemy as this side believes it to be:
+ *   seen     enemy units spotted now (exact)
+ *   memory   units seen before but out of sight now, at their last known position
+ *   guesses  likely positions of unseen defenders: the best fighting hexes near objectives that
+ *            this side cannot see into and that are on or near the enemy's half
+ */
+function aiKnownEnemies(engine, side) {
+  // read-only: memory is updated at fixed points (engine.endTurn), so looking never changes AI decisions
+  const st = engine.aiState?.[side] || { lastSeen: {} };
+  const { spottedUnitIds, visibleHexKeys } = engine.computeSideVisibility(side);
+  const seen = engine.units.filter(u => u.alive && u.loadedInId === null && u.side !== side && spottedUnitIds.has(u.id));
+  const seenIds = new Set(seen.map(u => u.id));
+  const memory = Object.entries(st.lastSeen)
+    .filter(([id]) => !seenIds.has(Number(id)) && !seenIds.has(id))
+    .map(([id, m]) => ({ id, ...m, age: engine.turn - m.turn }));
+  const ground = aiAnalyseGround(engine);
+  const W = engine.map.width;
+  const enemyEdge = 1 - aiSideEdge(engine, side);
+  const enemyAlive = engine.units.filter(u => u.alive && u.side !== side).length; // a commander knows roughly how big the enemy is
+  const unaccounted = Math.max(0, enemyAlive - seen.length - memory.length);
+  const guesses = [];
+  if (unaccounted > 0) {
+    const cands = [];
+    for (let i = 0; i < ground.passable.length; i++) {
+      if (!ground.passable[i]) continue;
+      const c = i % W, r = Math.floor(i / W);
+      if (visibleHexKeys.has(hexKey(c, r))) continue;
+      const nearObj = (engine.objectives || []).some(o => hexDistance(o, { c, r }) <= 2 && o.owner !== side);
+      const enemyHalf = enemyEdge === 0 ? c < W / 2 : c >= W / 2;
+      if (!nearObj && !enemyHalf) continue;
+      cands.push({ c, r, score: ground.defense[i] + (nearObj ? 0.4 : 0) + ground.fire[i] * 0.2 });
+    }
+    cands.sort((a, b) => b.score - a.score || a.r - b.r || a.c - b.c);
+    for (const k of cands) {
+      if (guesses.length >= unaccounted) break;
+      if (guesses.some(g => hexDistance(g, k) < 2)) continue;
+      guesses.push({ c: k.c, r: k.r, score: Math.round(k.score * 100) / 100 });
+    }
+  }
+  return { seen, memory, guesses };
+}
+
+/**
+ * Threat map for `side`: for each hex, the expected number of hits a steady infantry squad standing there
+ * would take from one round of enemy fire, using only what the side knows (seen, remembered, guessed).
+ */
+function aiThreatMap(engine, side, known = null) {
+  known ??= aiKnownEnemies(engine, side);
+  const map = engine.map, W = map.width, H = map.height, N = W * H, pack = engine.pack;
+  const threat = new Float32Array(N);
+  const shooters = [];
+  for (const u of known.seen) { const s = engine.getUnitSpec(u); shooters.push({ c: u.c, r: u.r, floor: u.floor || 0, fp: s?.fp || 0, range: s?.range || 4, indirect: s?.unitClass === 'mrt', w: u.state === 'broken' ? 0 : (u.state === 'pinned' ? 0.5 : 1) }); }
+  for (const m of known.memory) { const s = engine.getUnitSpec({ key: m.key }); shooters.push({ c: m.c, r: m.r, floor: 0, fp: s?.fp || 0, range: s?.range || 4, indirect: s?.unitClass === 'mrt', w: Math.pow(AI_GROUND.lastSeenDecay, Math.max(1, m.age)) }); }
+  for (const g of known.guesses) shooters.push({ c: g.c, r: g.r, floor: 0, fp: 4, range: 6, indirect: false, w: AI_GROUND.guessWeight });
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c;
+    const cell = engine.getCell(c, r);
+    const tDef = getTerrainDef(cell.terrain, pack);
+    if (tDef.impassable) continue;
+    const cover = tDef.cover || 0;
+    let t = 0;
+    for (const s of shooters) {
+      if (!s.w || s.fp <= 0) continue;
+      const d = hexDistance(s, { c, r });
+      if (d < 1 || d > s.range) continue;
+      if (!s.indirect && !hasLOS(map, s, { c, r }, s.floor, 0, pack)) continue;
+      let mod = s.fp - cover;
+      if (d === 1) mod += 1; else if (d > Math.ceil(s.range * 0.65)) mod -= 1;
+      t += aiProb2d6(10 - mod) * s.w;
+    }
+    threat[i] = Math.round(t * 100) / 100;
+  }
+  return threat;
+}
+
+// One call for tools and the debug overlay
+function aiDebugSnapshot(engine, side) {
+  const ground = aiAnalyseGround(engine);
+  const known = aiKnownEnemies(engine, side);
+  const threat = aiThreatMap(engine, side, known);
+  return { ground, known, threat };
+}
+// AI-END =====================================================================================
 
 // ============================================================================
 // CLIENT RUNTIME — Persistence, Audio, Assets, Projection, Renderer & Shell
@@ -10226,6 +10579,85 @@ class Canvas2DRenderer {
     // 4. Active tracers, bursts & callouts
     this.drawEffects(ctx, engine, animator);
 
+    // 5. AI debug overlay (development only: Shift+G cycles layers, Shift+H switches side)
+    if (overlays.aiDebug) this.drawAIDebug(ctx, engine, overlays.aiDebug);
+
+    ctx.restore();
+    if (overlays.aiDebug) this.drawAIDebugLabel(ctx, overlays.aiDebug);
+  }
+
+  drawAIDebug(ctx, engine, dbg) {
+    const { layer, data } = dbg;
+    const map = engine.map, W = map.width;
+    const at = (c, r) => { const cell = getMapCell(map, c, r); return this.proj.hexToWorld(c, r, cell?.elev || 0); };
+    const R = this.proj.R;
+    ctx.save();
+    const shade = (vals, rgb, scale = 1) => {
+      for (let r = 0; r < map.height; r++) for (let c = 0; c < W; c++) {
+        const v = vals[r * W + c] / scale;
+        if (!(v > 0.02)) continue;
+        const pos = at(c, r);
+        const poly = this.proj.hexPolygon(pos.x, pos.y);
+        ctx.fillStyle = `rgba(${rgb},${Math.min(0.75, 0.08 + v * 0.67).toFixed(2)})`;
+        ctx.beginPath(); poly.forEach((pt, i) => (i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y))); ctx.closePath(); ctx.fill();
+        if (dbg.numbers) {
+          ctx.fillStyle = '#ffffff'; ctx.font = `700 ${Math.round(R * 0.36)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText((vals[r * W + c]).toFixed(layer === 'threat' ? 1 : 2), pos.x, pos.y);
+        }
+      }
+    };
+    if (layer === 'defense') shade(data.ground.defense, '37,125,224');
+    else if (layer === 'fire') shade(data.ground.fire, '106,76,226');
+    else if (layer === 'threat') shade(data.threat, '236,70,71', 2);
+    else if (layer === 'approaches') {
+      const COLORS = ['#257de0', '#f47230', '#00b894', '#6a4ce2', '#ee7fac'];
+      const routesBySide = data.ground.approaches[dbg.side] || {};
+      for (const [oi, routes] of Object.entries(routesBySide)) {
+        routes.forEach((rt, k) => {
+          ctx.strokeStyle = COLORS[oi % COLORS.length];
+          ctx.lineWidth = k === 0 ? R * 0.16 : R * 0.08;
+          ctx.setLineDash(rt.flank ? [R * 0.25, R * 0.18] : []);
+          ctx.globalAlpha = k === 0 ? 0.95 : 0.7;
+          ctx.beginPath();
+          rt.path.forEach((p, i) => { const q = at(p.c, p.r); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+          ctx.stroke();
+        });
+      }
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    } else if (layer === 'key') {
+      const L = { overwatch: 'O', strongpoint: 'S', crossing: 'C', chokepoint: 'K' };
+      for (const k of data.ground.keyTerrain) {
+        const q = at(k.c, k.r);
+        ctx.fillStyle = 'rgba(25,25,25,0.85)'; ctx.strokeStyle = '#f2a600'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(q.x, q.y, R * 0.36, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f2a600'; ctx.font = `700 ${Math.round(R * 0.42)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(L[k.kind] || '?', q.x, q.y + 1);
+      }
+    } else if (layer === 'intel') {
+      const ring = (c, r, color, dash, label) => {
+        const q = at(c, r);
+        ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.arc(q.x, q.y, R * 0.55, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+        if (label) { ctx.fillStyle = color; ctx.font = `700 ${Math.round(R * 0.34)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(label, q.x, q.y - R * 0.72); }
+      };
+      for (const u of data.known.seen) ring(u.c, u.r, '#ec4647', [], '');
+      for (const m of data.known.memory) ring(m.c, m.r, '#f47230', [R * 0.2, R * 0.15], 'T' + m.turn);
+      for (const g of data.known.guesses) ring(g.c, g.r, '#ee7fac', [R * 0.08, R * 0.12], '?');
+    }
+    ctx.restore();
+  }
+
+  drawAIDebugLabel(ctx, dbg) {
+    const NAMES = { defense: 'Defensibility', fire: 'Fields of fire', threat: 'Threat (expected hits)', approaches: 'Approaches (dashed = flank)', key: 'Key terrain (O overwatch, S strongpoint, C crossing, K choke)', intel: 'Known enemy (solid seen, dashed last seen, dotted guess)' };
+    const g = dbg.data.ground;
+    const text = `AI view · ${dbg.side} · ${NAMES[dbg.layer]} · ground ${g.ms} ms   [Shift+G layer, Shift+H side, Shift+N numbers]`;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.font = '700 13px sans-serif';
+    const w = ctx.measureText(text).width + 16;
+    const y = 44, x = Math.max(8, (ctx.canvas.width - w) / 2);
+    ctx.fillStyle = 'rgba(25,25,25,0.85)'; ctx.fillRect(x, y, w, 24);
+    ctx.fillStyle = '#efefef'; ctx.textBaseline = 'middle'; ctx.fillText(text, x + 8, y + 12);
     ctx.restore();
   }
 
@@ -11617,12 +12049,25 @@ class TacticalShell {
     }
   }
 
+  buildAIDebugOverlay() {
+    const dbg = this.aiDebug;
+    if (!dbg || !dbg.layer || !this.engine || typeof aiDebugSnapshot !== 'function') return null;
+    const e = this.engine;
+    const side = dbg.side && e.sides.includes(dbg.side) ? dbg.side : (e.sides.find(s => this.isAISide?.(s)) || e.sides[1] || e.sides[0]);
+    const key = [side, e.turn, e.activeSideIndex, e.units.map(u => `${u.id}:${u.c},${u.r},${u.alive ? 1 : 0}`).join(';')].join('|');
+    if (!this._aiDebugCache || this._aiDebugCache.key !== key || this._aiDebugCache.engine !== e) {
+      this._aiDebugCache = { key, engine: e, data: aiDebugSnapshot(e, side) };
+    }
+    return { layer: dbg.layer, side, numbers: !!dbg.numbers, data: this._aiDebugCache.data };
+  }
+
   buildOverlays() {
     const vis = (this.animator.isBusy() && this.animator.visualVisibility)
       ? this.animator.visualVisibility
       : this.computeActiveSideVisibility();
     const overlays = {
       ...vis,
+      aiDebug: this.buildAIDebugOverlay(),
       selectedUnitId: this.animator.isBusy() ? null : this.selectedUnitId,
       hoverHex: this.animator.isBusy() ? null : this.hoverHex,
       rangeHexKeys: null,
@@ -15012,6 +15457,17 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   }
   window.addEventListener('keydown', (e) => {
+    // AI debug overlay (development aid, see docs/AI_OVERHAUL.md): Shift+G layer, Shift+H side, Shift+N numbers
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && /^Key[GHN]$/.test(e.code) && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
+      const LAYERS = [null, 'defense', 'fire', 'threat', 'approaches', 'key', 'intel'];
+      app.aiDebug ??= { layer: null, side: null, numbers: false };
+      if (e.code === 'KeyG') app.aiDebug.layer = LAYERS[(LAYERS.indexOf(app.aiDebug.layer) + 1) % LAYERS.length];
+      if (e.code === 'KeyH' && app.engine) { const sd = app.engine.sides; const cur = app.buildAIDebugOverlay()?.side || sd[0]; app.aiDebug.side = sd[(sd.indexOf(cur) + 1) % sd.length]; }
+      if (e.code === 'KeyN') app.aiDebug.numbers = !app.aiDebug.numbers;
+      app._aiDebugCache = null;   // the animation loop redraws on the next frame
+      e.preventDefault();
+      return;
+    }
     if ((e.code === 'Space' || e.code === 'Tab') && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
       e.preventDefault();
       setPeek(true);
