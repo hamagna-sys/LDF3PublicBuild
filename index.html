@@ -2112,7 +2112,7 @@ const SAMPLE_TERRAIN = {
 
 // hidden: kept for tests/tuning but not offered in the game (Balanced is the baseline being tuned)
 const BUILTIN_AI_PROFILES = {
-  balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4 },
+  balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4, focusFire: 1.5 },
   aggressive: { key: 'aggressive', hidden: true, name: 'Aggressive', aggression: 0.9, flankWeight: 0.5,  coverWeight: 0.2, transportUnloadDist: 2 },
   defensive:  { key: 'defensive', hidden: true,  name: 'Defensive',  aggression: 0.2, flankWeight: 0.2,  coverWeight: 0.9, transportUnloadDist: 6 },
   flanker:    { key: 'flanker', hidden: true,    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 },
@@ -7314,7 +7314,14 @@ function runAITurn(engine, profileKey = null) {
         // Rifle fire that can pin a steady target is worth something even when it rarely kills
         const pinValue = !odds.isArmored && spec.fireEffect !== 'suppressive' && (odds.suppressBand || 1) > 1 && e.state === 'steady'
           ? Math.round(((odds.pinChance || 0) - effChance) * 0.5) : 0;
-        const score = effChance + killBonus + pinBonus + pinValue + (odds.isArmored ? (spec.at || 0) * 3 : (spec.fp || 0) * 2);
+        let score = effChance + killBonus + pinBonus + pinValue + (odds.isArmored ? (spec.at || 0) * 3 : (spec.fp || 0) * 2);
+        // Focus fire: the army breakpoint counts the cost of units destroyed, so finishing damaged, costly or
+        // shaken targets is worth more (profile.focusFire; 0 = off)
+        if (profile.focusFire) {
+          const perStep = (engine.getUnitSpec(e)?.cost || 10) / Math.max(1, e.steps);
+          score += effChance * (perStep / 40) * profile.focusFire
+            + (e.state !== 'steady' && spec.fireEffect !== 'suppressive' ? 6 * profile.focusFire : 0);
+        }
         if (score > bestScore) { bestScore = score; bestT = e; }
       }
       if (bestT && bestScore >= 20) {
