@@ -2115,7 +2115,9 @@ const BUILTIN_AI_PROFILES = {
   balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4 },
   aggressive: { key: 'aggressive', hidden: true, name: 'Aggressive', aggression: 0.9, flankWeight: 0.5,  coverWeight: 0.2, transportUnloadDist: 2 },
   defensive:  { key: 'defensive', hidden: true,  name: 'Defensive',  aggression: 0.2, flankWeight: 0.2,  coverWeight: 0.9, transportUnloadDist: 6 },
-  flanker:    { key: 'flanker', hidden: true,    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 }
+  flanker:    { key: 'flanker', hidden: true,    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 },
+  // The planning AI (src/ai.js, docs/AI_OVERHAUL.md): makes a plan at battle start and plays to it
+  commander:  { key: 'commander', name: 'Commander (beta)', engine: 'plan', aggression: 0.5, flankWeight: 0.4, coverWeight: 0.6, transportUnloadDist: 4 }
 };
 
 // AI profile a player can pick: a hidden or unknown key falls back to Balanced
@@ -7216,6 +7218,7 @@ function runAITurn(engine, profileKey = null) {
   const profile = (engine.pack.aiProfiles && engine.pack.aiProfiles[pKey])
     || BUILTIN_AI_PROFILES[pKey]
     || BUILTIN_AI_PROFILES.balanced;
+  if (profile && profile.engine === 'plan' && typeof aiPlanTurn === 'function') return aiPlanTurn(engine, profile);
 
   const getEnemies = () => engine.units.filter(u => u.alive && u.loadedInId === null && u.side !== side);
   const getUnits = () => engine.units.filter(u => u.alive && u.loadedInId === null && u.side === side);
@@ -7776,6 +7779,17 @@ function aiSideEdge(engine, side) {
   return idx === (engine.westSideIdx || 0) ? 0 : 1;
 }
 
+// Hexes (indices) a side may deploy on, as the engine defines them for this engagement
+function aiDeployZone(engine, side) {
+  const map = engine.map, W = map.width, H = map.height, out = [];
+  const sideIdx = engine.sides.indexOf(side);
+  const defIdx = engine.defenderSide ? engine.sides.indexOf(engine.defenderSide) : 1;
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    if (isHexInDeployZone(map, c, r, sideIdx, engine.engagementType || 'meeting', defIdx, engine.westSideIdx || 0)) out.push(r * W + c);
+  }
+  return out;
+}
+
 function aiCellDefensibility(engine, cell) {
   const def = getTerrainDef(cell.terrain, engine.pack);
   if (def.impassable) return null;
@@ -7866,12 +7880,14 @@ function aiAnalyseGround(engine) {
   engine._aiDefenseTmp = defense;
   for (const side of engine.sides) {
     const edge = aiSideEdge(engine, side);
+    // attackers start from their deployment zone; a zone that contains the objective gives no route
+    const zone = aiDeployZone(engine, side);
     approaches[side] = {};
     objectives.forEach((o, oi) => {
       const penalty = new Float32Array(N);
       const routes = [];
       for (let k = 0; k < AI_GROUND.routesPerObjective; k++) {
-        const route = aiRoute(engine, edge, o, exposureFor[oi], penalty, infSpec, passable);
+        const route = aiRoute(engine, zone, o, exposureFor[oi], penalty, infSpec, passable);
         if (!route) break;
         // skip near-duplicates of a route already found
         const set = new Set(route.path.map(p => p.r * W + p.c));
@@ -7887,11 +7903,11 @@ function aiAnalyseGround(engine) {
         if (!dup) routes.push(route);
       }
       // flank: the route's last stretch arrives from a different direction than straight from the edge
-      const edgeDir = edge === 0 ? 0 : 3;
       for (const rt of routes) {
+        // compare the last stretch's direction with the straight line from where the route starts
+        const straight = directionToTarget(rt.path[0], o, edge === 0 ? 0 : 3);
         const from = rt.path[Math.max(0, rt.path.length - 4)];
-        const dir = directionToTarget(from, o, edgeDir);
-        rt.flank = facingDiff(dir, edgeDir) >= 2;
+        rt.flank = facingDiff(directionToTarget(from, o, straight), straight) >= 2;
       }
       approaches[side][oi] = routes;
     });
@@ -7949,17 +7965,14 @@ function aiMapSignature(map) {
   return h;
 }
 
-function aiRoute(engine, edge, goal, exposure, penalty, spec, passable) {
+function aiRoute(engine, zone, goal, exposure, penalty, spec, passable) {
   const map = engine.map, W = map.width, H = map.height, N = W * H;
   const dist = new Float64Array(N).fill(Infinity);
   const prev = new Int32Array(N).fill(-1);
   const done = new Uint8Array(N);
-  const startCol = edge === 0 ? 0 : W - 1;
-  for (let r = 0; r < H; r++) {
-    const i = r * W + startCol;
-    if (passable[i]) dist[i] = 0;
-  }
   const gi = goal.r * W + goal.c;
+  if (zone.includes(gi)) return null;
+  for (const i of zone) if (passable[i]) dist[i] = 0;
   // simple O(N^2) Dijkstra: N is about 200, so this is cheap and fully deterministic
   for (;;) {
     let u = -1, best = Infinity;
@@ -8090,6 +8103,575 @@ function aiDebugSnapshot(engine, side) {
   const known = aiKnownEnemies(engine, side);
   const threat = aiThreatMap(engine, side, known);
   return { ground, known, threat };
+}
+
+// ============================================================================================
+// Stage 2: the commander's plan, AI deployment, and a turn driven by the plan
+// ============================================================================================
+
+const AI_PLAN = {
+  reserveShare: 0.2,        // share of manoeuvre units held back (forces of 5+ manoeuvre units)
+  supportShare: 0.35,       // share of the rest given to a supporting effort (when there is one)
+  flankBonus: 1.5,          // plan score bonus for an approach that arrives from the side
+  focus: 1.5,              // weight on finishing costly, damaged or shaken targets (the breakpoint counts units destroyed)
+  assaultOddsNeeded: 55,    // close assault win chance needed (+8 against a steady defender)
+  counterOddsNeeded: 60,    // holding units counter-attack an adjacent enemy at these odds
+  minShotChance: 10,        // units that are not moving take any shot at least this likely to hit or pin
+  w: {
+    cover: 3.0, threat: 2.2, attackThreat: 1.1, adjSteady: 3.5, crowd: 0.7, progress: 2.0, cohesion: 1.0, outrun: 0.8,
+    onObjective: 8, post: 2.5, atPost: 3.0, leaderGap: 2.0
+  }
+};
+
+const AI_FIRE_CLASSES = new Set(['mg', 'mrt', 'gun']);
+const AI_MANOEUVRE_CLASSES = new Set(['inf', 'tnk', 'veh']);
+
+function aiUnitClass(engine, u) { return engine.getUnitSpec(u)?.unitClass || 'inf'; }
+function aiMission(engine, side) {
+  const eng = getEngagementSpec(engine.engagementType || 'meeting');
+  if (!eng.asymmetric) return 'meeting';
+  return side === engine.defenderSide ? 'defend' : 'attack';
+}
+function aiIdx(engine, p) { return p.r * engine.map.width + p.c; }
+function aiAt(engine, i) { const W = engine.map.width; return { c: i % W, r: Math.floor(i / W) }; }
+
+// "How far is this hex from the end of the route?" Following the route counts each step as 1; leaving it
+// costs the distance back to it. Lets units anywhere on the map measure progress along their group's route.
+function aiRemaining(route, p) {
+  let best = Infinity;
+  const L = route.length;
+  for (let k = 0; k < L; k++) {
+    const v = hexDistance(p, route[k]) * 1.2 + (L - 1 - k);
+    if (v < best) best = v;
+  }
+  return best;
+}
+
+function aiEnemyStrengthNear(engine, known, p, radius = 3) {
+  let s = 0;
+  for (const u of known.seen) if (hexDistance(u, p) <= radius) s += (u.steps || 1);
+  for (const m of known.memory) if (hexDistance(m, p) <= radius) s += 0.7 * (m.steps || 1);
+  for (const g of known.guesses) if (hexDistance(g, p) <= radius) s += 0.5;
+  return s;
+}
+
+/**
+ * Make (or remake) a side's plan. Saved in engine.aiState[side].plan, so it survives save / load.
+ *   mission   attack | defend | meeting
+ *   groups    [{ id, task, objective, route, unitIds, leaderId }]   task: main | support | firebase | hold | reserve
+ *   posts     { unitId: { c, r } }   where fire base, holding and reserve units should be
+ *   log       [ 'T1: ...' ]   the plan's story, for the debrief later
+ */
+function aiMakePlan(engine, side, reason = 'initial') {
+  const ground = aiAnalyseGround(engine);
+  const known = aiKnownEnemies(engine, side);
+  const mission = aiMission(engine, side);
+  const enemy = engine.sides.find(s => s !== side);
+  const objectives = engine.objectives || [];
+  const mine = engine.units.filter(u => u.alive && u.side === side);
+  const fireUnits = mine.filter(u => AI_FIRE_CLASSES.has(aiUnitClass(engine, u)));
+  const leaders = mine.filter(u => aiUnitClass(engine, u) === 'ldr');
+  const manoeuvre = mine.filter(u => !fireUnits.includes(u) && !leaders.includes(u));
+  const groups = [];
+  const posts = {};
+  const old = engine.aiState?.[side]?.plan;
+  const log = old ? old.log.slice() : [];
+  const say = (t) => log.push(`T${engine.turn}: ${t}`);
+  let nextId = 1;
+  const group = (task, objective, route) => { const g = { id: nextId++, task, objective, route, unitIds: [], leaderId: null }; groups.push(g); return g; };
+  const objName = (oi) => objectives[oi]?.name || `objective ${oi + 1}`;
+
+  if (mission === 'defend') {
+    // Where will the enemy come from? Its cheapest approach to each objective
+    const threatOf = objectives.map((o, oi) => {
+      const rts = ground.approaches[enemy]?.[oi] || [];
+      const best = rts[0];
+      return { oi, route: best ? best.path : [], value: best ? 10 / (1 + best.cost * 0.15) + aiEnemyStrengthNear(engine, known, o, 6) * 0.3 : 1 };
+    }).sort((a, b) => b.value - a.value || a.oi - b.oi);
+    const totalThreat = threatOf.reduce((a, t) => a + t.value, 0) || 1;
+    // reserve first, from the units nearest the middle of the objectives
+    const centre = objectives.length ? { c: Math.round(objectives.reduce((a, o) => a + o.c, 0) / objectives.length), r: Math.round(objectives.reduce((a, o) => a + o.r, 0) / objectives.length) } : { c: 0, r: 0 };
+    const nRes = manoeuvre.length >= 5 ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
+    const pool = manoeuvre.slice().sort((a, b) => hexDistance(a, centre) - hexDistance(b, centre) || a.id - b.id);
+    const reserve = group('reserve', threatOf[0]?.oi ?? null, null);
+    reserve.unitIds = pool.splice(0, nRes).map(u => u.id);
+    // holding groups per objective, sized by threat
+    const holds = threatOf.map(t => ({ t, g: group('hold', t.oi, t.route), want: Math.max(1, Math.round(pool.length * t.value / totalThreat)) }));
+    for (const h of holds) {
+      const o = objectives[h.t.oi];
+      pool.sort((a, b) => hexDistance(a, o) - hexDistance(b, o) || a.id - b.id);
+      h.g.unitIds = pool.splice(0, h.want).map(u => u.id);
+    }
+    for (const u of pool) holds[0].g.unitIds.push(u.id); // leftovers to the most threatened objective
+    // positions: the best fighting hexes near each objective that see the enemy's approach
+    const taken = new Set();
+    for (const h of holds) {
+      const o = objectives[h.t.oi];
+      const routeSet = h.t.route.slice(0, -1);
+      const cands = [];
+      for (let i = 0; i < ground.passable.length; i++) {
+        if (!ground.passable[i]) continue;
+        const p = aiAt(engine, i);
+        const d = hexDistance(p, o);
+        if (d > 2) continue;
+        let sees = 0;
+        for (const q of routeSet) if (hexDistance(p, q) <= 6 && hasLOS(engine.map, p, q, 0, 0, engine.pack)) sees++;
+        cands.push({ i, score: ground.defense[i] * 3 + sees * 0.25 - d * 0.4 + (d === 0 ? 1.5 : 0) });
+      }
+      cands.sort((a, b) => b.score - a.score || a.i - b.i);
+      for (const id of h.g.unitIds) {
+        const c = cands.find(x => !taken.has(x.i));
+        if (!c) break;
+        taken.add(c.i); posts[id] = aiAt(engine, c.i);
+      }
+    }
+    // reserve waits behind the most threatened objective, out of the enemy's sight
+    if (reserve.unitIds.length && threatOf[0]) {
+      const o = objectives[threatOf[0].oi];
+      const ownEdge = aiSideEdge(engine, side);
+      const cands = [];
+      for (let i = 0; i < ground.passable.length; i++) {
+        if (!ground.passable[i] || taken.has(i)) continue;
+        const p = aiAt(engine, i);
+        const d = hexDistance(p, o);
+        if (d < 2 || d > 4) continue;
+        const behind = ownEdge === 0 ? (o.c - p.c) : (p.c - o.c);
+        cands.push({ i, score: behind * 0.8 + ground.defense[i] * 2 - (ground.exposure[threatOf[0].oi]?.[i] || 0) });
+      }
+      cands.sort((a, b) => b.score - a.score || a.i - b.i);
+      for (const id of reserve.unitIds) { const c = cands.find(x => !taken.has(x.i)); if (!c) break; taken.add(c.i); posts[id] = aiAt(engine, c.i); }
+    }
+    say(`Defend. Main threat expected at ${objName(threatOf[0]?.oi)}; ${holds.length} objectives held, ${reserve.unitIds.length} units in reserve.`);
+  } else {
+    // Attack / meeting: score every objective and approach, pick a main effort and a supporting effort
+    const options = [];
+    objectives.forEach((o, oi) => {
+      if (o.owner === side && objectives.some(x => x.owner !== side)) return; // already ours: go for the others
+      const rts = ground.approaches[side]?.[oi] || [];
+      rts.forEach((rt, ri) => {
+        const strength = aiEnemyStrengthNear(engine, known, o, 3);
+        const ownedByEnemy = o.owner && o.owner !== side ? 1 : 0;
+        const score = 12 - rt.cost * 0.45 - rt.exposed * 0.9 - strength * 1.2 + (rt.flank ? AI_PLAN.flankBonus : 0) - ownedByEnemy * 0.5 - ri * 0.3;
+        options.push({ oi, ri, rt, score });
+      });
+    });
+    options.sort((a, b) => b.score - a.score || a.oi - b.oi || a.ri - b.ri);
+    // How many objectives must we hold to win? Last Stand: all of them; otherwise a majority.
+    const eng = engine.engagementType || 'meeting';
+    const ownedNow = objectives.filter(o => o.owner === side).length;
+    const needTotal = eng === 'last_stand' ? objectives.length : Math.floor(objectives.length / 2) + 1;
+    const needMore = Math.max(1, needTotal - ownedNow);
+    const nRes = manoeuvre.length >= 5 ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
+    const attackers = manoeuvre.length - nRes;
+    // one attack group per objective we need, best first; at least 2 units per group
+    const targets = [];
+    for (const o of options) {
+      if (targets.length >= Math.min(needMore, Math.max(1, Math.floor(attackers / 2)))) break;
+      if (!targets.some(t => t.oi === o.oi)) targets.push(o);
+    }
+    const mainOpt = targets[0] || null;
+    const main = group('main', mainOpt?.oi ?? null, mainOpt?.rt.path || null);
+    const supps = targets.slice(1).map(t => ({ t, g: group('support', t.oi, t.rt.path) }));
+    const reserve = nRes ? group('reserve', mainOpt?.oi ?? null, mainOpt?.rt.path || null) : null;
+    // assign: the main effort gets about half (more when it is the only one); supports share the rest,
+    // each taking the units nearest its own route; the rearmost of the main column become the reserve
+    let pool = manoeuvre.slice();
+    if (reserve && main.route) {
+      pool.sort((a, b) => aiRemaining(main.route, b) - aiRemaining(main.route, a) || a.id - b.id);
+      reserve.unitIds = pool.filter(u => aiUnitClass(engine, u) === 'inf').slice(0, nRes).map(u => u.id);
+      pool = pool.filter(u => !reserve.unitIds.includes(u.id));
+    }
+    const mainShare = supps.length ? Math.max(0.4, 1 - supps.length * AI_PLAN.supportShare) : 1;
+    let suppWant = supps.length ? Math.floor((pool.length * (1 - mainShare)) / supps.length) : 0;
+    suppWant = Math.max(supps.length ? 1 : 0, suppWant);
+    for (const { g } of supps) {
+      pool.sort((a, b) => (aiRemaining(g.route, a) - aiRemaining(main.route, a)) - (aiRemaining(g.route, b) - aiRemaining(main.route, b)) || a.id - b.id);
+      g.unitIds = pool.splice(0, suppWant).map(u => u.id);
+    }
+    main.unitIds = pool.map(u => u.id);
+    const supp = supps[0]?.g || null;
+    // fire base: good positions that see the main objective or the last part of the main route
+    if (fireUnits.length) {
+      const fb = group('firebase', main.objective, main.route);
+      fb.unitIds = fireUnits.map(u => u.id);
+      const target = main.route ? main.route.slice(-4) : [];
+      const taken = new Set();
+      for (const u of fireUnits.slice().sort((a, b) => a.id - b.id)) {
+        const spec = engine.getUnitSpec(u);
+        const range = spec?.range || 6;
+        const indirect = spec?.unitClass === 'mrt';
+        let best = null;
+        for (let i = 0; i < ground.passable.length; i++) {
+          if (!ground.passable[i] || taken.has(i)) continue;
+          const p = aiAt(engine, i);
+          if ((spec?.unitClass === 'gun') && hexDistance(p, u) > 4) continue; // guns move slowly: stay close
+          let sees = 0;
+          for (const q of target) if (hexDistance(p, q) <= range && hexDistance(p, q) >= 2 && (indirect || hasLOS(engine.map, p, q, 0, 0, engine.pack))) sees++;
+          if (!sees) continue;
+          const exp = main.objective != null ? (ground.exposure[main.objective]?.[i] || 0) : 0;
+          const sc = sees * 1.0 + ground.defense[i] * 2 + ground.fire[i] * 0.5 - exp * (indirect ? 3 : 1.5) - hexDistance(p, u) * 0.35;
+          if (!best || sc > best.sc) best = { i, sc };
+        }
+        if (best) { taken.add(best.i); posts[u.id] = aiAt(engine, best.i); }
+      }
+    }
+    say(`${mission === 'meeting' ? 'Meeting engagement' : 'Attack'}. Main effort: ${objName(main.objective)}${mainOpt?.rt.flank ? ' (flanking approach)' : ''}`
+      + `${supps.length ? `; supporting attack${supps.length > 1 ? 's' : ''} on ${supps.map(x => objName(x.g.objective)).join(' and ')}` : ''}; ${fireUnits.length} in the fire base, ${reserve ? reserve.unitIds.length : 0} in reserve.`);
+  }
+  // leaders: one per group, the biggest groups first, nearest leader
+  const byNeed = groups.filter(g => g.unitIds.length && g.task !== 'firebase').sort((a, b) => b.unitIds.length - a.unitIds.length || a.id - b.id);
+  const freeLeaders = leaders.slice();
+  for (const g of byNeed) {
+    if (!freeLeaders.length) break;
+    const members = g.unitIds.map(id => engine.getUnit(id)).filter(Boolean);
+    const mid = members[0];
+    freeLeaders.sort((a, b) => hexDistance(a, mid) - hexDistance(b, mid) || a.id - b.id);
+    g.leaderId = freeLeaders.shift().id;
+  }
+  if (freeLeaders.length && byNeed[0]) byNeed[0].extraLeaders = freeLeaders.map(l => l.id);
+  const plan = { version: 1, mission, madeTurn: engine.turn, reason, groups, posts, log };
+  engine.aiState ??= {};
+  engine.aiState[side] ??= { lastSeen: {} };
+  engine.aiState[side].plan = plan;
+  return plan;
+}
+
+function aiAddGarrison(engine, plan, objective, unitIds) {
+  const live = unitIds.filter(id => engine.getUnit(id)?.alive);
+  if (!live.length) return;
+  for (const g of plan.groups) g.unitIds = g.unitIds.filter(id => !live.includes(id));
+  plan.groups.push({ id: Math.max(0, ...plan.groups.map(g => g.id)) + 1, task: 'garrison', objective, route: null, unitIds: live, leaderId: null });
+  const o = engine.objectives[objective];
+  live.forEach((id, k) => { plan.posts[id] = k === 0 ? { c: o.c, r: o.r } : (plan.posts[id] || { c: o.c, r: o.r }); });
+}
+
+function aiGroupOf(plan, unitId) {
+  for (const g of plan.groups) if (g.unitIds.includes(unitId) || g.leaderId === unitId || (g.extraLeaders || []).includes(unitId)) return g;
+  return null;
+}
+
+// Keep the plan valid between turns. (Stage 3 adds real triggers: stalls, counter-attacks, breaking off.)
+function aiEnsurePlan(engine, side) {
+  let plan = engine.aiState?.[side]?.plan;
+  if (!plan) return aiMakePlan(engine, side);
+  const objectives = engine.objectives || [];
+  const alive = (id) => { const u = engine.getUnit(id); return u && u.alive; };
+  for (const g of plan.groups) {
+    g.unitIds = g.unitIds.filter(alive);
+    if (g.leaderId != null && !alive(g.leaderId)) g.leaderId = null;
+  }
+  const main = plan.groups.find(g => g.task === 'main');
+  // the main objective is ours: move the main effort on to the next objective (and fold the reserve in)
+  if (plan.mission !== 'defend' && main && main.objective != null && objectives[main.objective]?.owner === side
+    && objectives.some(o => o.owner !== side)) {
+    const prev = main.objective;
+    const garrisons = (plan.groups.filter(g => g.task === 'garrison'));
+    const next = aiMakePlan(engine, side, 'objective taken');
+    // keep earlier garrisons, and leave the unit nearest the captured objective to hold it
+    const o = objectives[prev];
+    const taken = new Set(garrisons.flatMap(g => g.unitIds));
+    const cand = engine.units.filter(u => u.alive && u.side === side && u.loadedInId === null && !taken.has(u.id)
+      && AI_MANOEUVRE_CLASSES.has(aiUnitClass(engine, u)) && aiUnitClass(engine, u) !== 'veh')
+      .sort((a, b) => hexDistance(a, o) - hexDistance(b, o) || a.id - b.id)[0];
+    for (const g of garrisons) { if (g.unitIds.some(id => engine.getUnit(id)?.alive)) aiAddGarrison(engine, next, g.objective, g.unitIds); }
+    if (cand && hexDistance(cand, o) <= 3) aiAddGarrison(engine, next, prev, [cand.id]);
+    next.log.push(`T${engine.turn}: ${o?.name || 'Objective'} taken${cand ? ', one unit left to hold it' : ''}; main effort moves on.`);
+    return next;
+  }
+  // units with no group (e.g. just unloaded) join the main effort / the most threatened hold
+  const inPlan = new Set(plan.groups.flatMap(g => [...g.unitIds, g.leaderId, ...(g.extraLeaders || [])]));
+  const target = plan.groups.find(g => g.task === 'main') || plan.groups.find(g => g.task === 'hold') || plan.groups[0];
+  if (target) for (const u of engine.units) if (u.alive && u.side === side && !inPlan.has(u.id)) target.unitIds.push(u.id);
+  return plan;
+}
+
+/**
+ * Deploy an AI side to fit its plan, inside the side's legal deployment zone. Call once, before the first
+ * turn, only for sides the AI controls (the player's own deployment is never touched).
+ */
+function aiDeploy(engine, side) {
+  // plan with no units placed yet: units are moved around inside the zone
+  const plan = aiMakePlan(engine, side, 'deployment');
+  const ground = aiAnalyseGround(engine);
+  const zone = aiDeployZone(engine, side);
+  const zoneSet = new Set(zone);
+  const mine = engine.units.filter(u => u.alive && u.side === side && u.loadedInId === null);
+  const taken = new Set(engine.units.filter(u => u.alive && u.side !== side && u.loadedInId === null).map(u => aiIdx(engine, u)));
+  const okFor = (u, i) => {
+    if (taken.has(i) || !zoneSet.has(i) || !ground.passable[i]) return false;
+    const cls = aiUnitClass(engine, u);
+    if ((cls === 'tnk' || cls === 'veh') && getTerrainDef(engine.getCell(i % engine.map.width, Math.floor(i / engine.map.width)).terrain, engine.pack).vehImpassable) return false;
+    return true;
+  };
+  const enemyEdge = 1 - aiSideEdge(engine, side);
+  const facingTo = (p) => { const W = engine.map.width; return directionToTarget(p, { c: enemyEdge === 0 ? 0 : W - 1, r: p.r }, 0); };
+  // order: fixed posts first (fire base, holds), then groups along their route, then leaders
+  const order = mine.slice().sort((a, b) => {
+    const pa = plan.posts[a.id] ? 0 : (aiUnitClass(engine, a) === 'ldr' ? 2 : 1), pb = plan.posts[b.id] ? 0 : (aiUnitClass(engine, b) === 'ldr' ? 2 : 1);
+    return pa - pb || a.id - b.id;
+  });
+  const placed = new Map();
+  for (const u of order) {
+    const g = aiGroupOf(plan, u.id);
+    const post = plan.posts[u.id];
+    let best = null;
+    for (const i of zone) {
+      if (!okFor(u, i)) continue;
+      const p = aiAt(engine, i);
+      let sc = ground.defense[i] * 1.5;
+      if (post) sc -= hexDistance(p, post) * 2;
+      else if (g?.task === 'reserve' && g.route) sc -= Math.abs(aiRemaining(g.route, p) - (g.route.length + 2)) * 1.0;
+      else if (g?.route) sc -= aiRemaining(g.route, p) * 1.2;
+      if (aiUnitClass(engine, u) === 'ldr' && g) {
+        const mates = g.unitIds.map(id => placed.get(id)).filter(Boolean);
+        if (mates.length) sc -= Math.min(...mates.map(m => hexDistance(m, p))) * 1.5;
+      }
+      // spread out a little
+      for (const q of placed.values()) if (hexDistance(q, p) === 0) sc -= 99;
+      if (!best || sc > best.sc || (sc === best.sc && i < best.i)) best = { i, sc };
+    }
+    if (!best) continue; // keep the engine's own placement
+    const p = aiAt(engine, best.i);
+    taken.add(best.i);
+    placed.set(u.id, p);
+  }
+  // apply in one go (positions were chosen against each other, not against the old placement)
+  for (const [id, p] of placed) { const u = engine.getUnit(id); u.c = p.c; u.r = p.r; u.facing = facingTo(p); }
+  plan.log.push(`T${engine.turn}: Deployed to plan.`);
+  return plan;
+}
+
+/**
+ * The commander's turn: the same engine actions as any player, in plan order, each unit acting on its task.
+ */
+function aiPlanTurn(engine, profile) {
+  const events = [];
+  if (!engine || engine.winner) return events;
+  const side = engine.activeSide;
+  const plan = aiEnsurePlan(engine, side);
+  const ground = aiAnalyseGround(engine);
+  let known = aiKnownEnemies(engine, side);
+  let threat = aiThreatMap(engine, side, known);
+  const W = AI_PLAN.w;
+  const objectives = engine.objectives || [];
+  const visibleEnemies = () => engine.units.filter(u => u.alive && u.loadedInId === null && u.side !== side);
+
+  // 1. Off-map support: a steady spotter shells the biggest known enemy group away from friendly troops
+  aiCallSupport(engine, side, known, events);
+
+  // 2. Activation order: fire base, holding units, supporting effort, main effort, reserve, leaders, the rest
+  const rank = { firebase: 0, hold: 1, garrison: 1, support: 2, main: 3, reserve: 4 };
+  const units = engine.units.filter(u => u.alive && u.side === side && u.loadedInId === null && u.state !== 'broken');
+  const groupOf = new Map(units.map(u => [u.id, aiGroupOf(plan, u.id)]));
+  const isLeader = (u) => aiUnitClass(engine, u) === 'ldr';
+  units.sort((a, b) => (isLeader(a) - isLeader(b)) || ((rank[groupOf.get(a.id)?.task] ?? 5) - (rank[groupOf.get(b.id)?.task] ?? 5)) || a.id - b.id);
+
+  // group progress: median remaining distance along the route, so units don't run ahead of their group
+  const groupProgress = new Map();
+  for (const g of plan.groups) {
+    if (!g.route) continue;
+    const rem = g.unitIds.map(id => engine.getUnit(id)).filter(u => u && u.alive).map(u => aiRemaining(g.route, u)).sort((a, b) => a - b);
+    groupProgress.set(g.id, rem.length ? rem[Math.floor(rem.length / 2)] : 0);
+  }
+
+  for (const u0 of units) {
+    if (engine.winner) break;
+    const unit = engine.getUnit(u0.id);
+    if (!unit || !unit.alive || unit.loadedInId !== null || unit.state === 'broken') continue;
+    const spec = engine.getUnitSpec(unit);
+    if (!spec) continue;
+    const g = groupOf.get(unit.id);
+    const task = isLeader(unit) ? 'leader' : (g?.task || 'main');
+    let post = plan.posts[unit.id] || null;
+    const attacking = task === 'main' || task === 'support';
+
+    // transports: unload near the enemy or the group's objective
+    if (unit.passengerId != null && unit.ap >= 1) {
+      const near = known.seen.reduce((m, e) => Math.min(m, hexDistance(unit, e)), 99);
+      const nearObj = objectives.some(o => o.owner !== side && hexDistance(unit, o) <= 1);
+      if (near <= (profile?.transportUnloadDist ?? 4) || nearObj) {
+        const hexes = engine.getValidUnloadHexes(unit.id).slice().sort((a, b) => ground.defense[aiIdx(engine, b)] - ground.defense[aiIdx(engine, a)] || threat[aiIdx(engine, a)] - threat[aiIdx(engine, b)]);
+        if (hexes.length) events.push(...engine.unloadTransport(unit.id, hexes[0]));
+      }
+    }
+
+    // a. close assault: attackers at good odds; holding units counter-attack shaken enemies next to them
+    if (unit.ap >= 1 && unit.state === 'steady' && task !== 'leader' && task !== 'firebase') {
+      let best = null;
+      for (const e of visibleEnemies()) {
+        if (!engine.canAssault(unit.id, e.id)) continue;
+        const o = engine.computeAssaultOdds(unit, e);
+        if (!best || o.winChance > best.o.winChance) best = { e, o };
+      }
+      if (best) {
+        const need = attacking
+          ? AI_PLAN.assaultOddsNeeded + (best.e.state === 'steady' && engine.rules.defensiveFire ? 8 : 0)
+          : AI_PLAN.counterOddsNeeded + (best.e.state === 'steady' ? 15 : 0);
+        if (best.o.winChance >= need) {
+          events.push(...engine.assaultUnit(unit.id, best.e.id));
+          if (!unit.alive || engine.winner) continue;
+        }
+      }
+    }
+
+    // b. fire first: fire base and holding units at their post, and anyone with a target in its close band
+    let atPost = post && hexDistance(unit, post) === 0;
+    const holding = task === 'hold' || task === 'garrison';
+    const settled = task === 'firebase' || holding || (task === 'reserve' && atPost);
+    let stay = false;
+    if (settled && (atPost || !post)) aiFire(engine, unit, spec, events, AI_PLAN.minShotChance);
+    else if (task === 'firebase' || holding) stay = aiFire(engine, unit, spec, events, 30); // a good target now beats walking
+    // a fire base with nothing to shoot at displaces forward: a new post that sees the known enemy or the ground ahead of the main effort
+    if (task === 'firebase' && !unit.fired && unit.ap >= 1 && (atPost || !post)) {
+      const np = aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat);
+      if (np) { plan.posts[unit.id] = np; post = np; }
+    }
+
+    atPost = post && hexDistance(unit, post) === 0;
+    // c. move
+    if (unit.alive && unit.ap >= 1 && !unit.moved && !(settled && atPost) && !stay) {
+      const reach = engine.computeReachable(unit);
+      const score = (p, stay) => {
+        const i = aiIdx(engine, p);
+        let sc = ground.defense[i] * W.cover - threat[i] * (attacking ? W.attackThreat : W.threat) * (task === 'reserve' ? 1.6 : 1);
+        let adjSteady = 0, adjShaken = 0, crowd = 0;
+        for (const e of visibleEnemies()) { const d = hexDistance(p, e); if (d === 1) { if (e.state === 'steady') adjSteady++; else adjShaken++; } }
+        for (const f of engine.units) if (f.alive && f.side === side && f.id !== unit.id && f.loadedInId === null && hexDistance(p, f) === 1) crowd++;
+        sc -= adjSteady * W.adjSteady * (attacking ? 0.8 : 1.3);
+        if (attacking) sc += Math.min(1, adjShaken) * 1.6;     // next to a shaken enemy: ready to assault
+        sc -= Math.max(0, crowd - 1) * W.crowd;
+        if (task === 'leader') {
+          const mates = (g ? g.unitIds : []).map(id => engine.getUnit(id)).filter(m => m && m.alive && m.loadedInId === null);
+          if (mates.length) {
+            const dMin = Math.min(...mates.map(m => hexDistance(p, m)));
+            sc -= Math.abs(dMin - 1) * W.leaderGap;
+            sc += Math.min(3, mates.filter(m => hexDistance(p, m) <= 1).length) * 0.8;
+          }
+          sc -= adjSteady * 4;
+        } else if (post) {
+          const d = hexDistance(p, post);
+          sc -= d * W.post;
+          if (d === 0) sc += W.atPost;
+        } else if (g?.route) {
+          const rem = aiRemaining(g.route, p);
+          sc -= rem * W.progress;
+          const ahead = (groupProgress.get(g.id) ?? rem) - rem;
+          if (ahead > 3) sc -= (ahead - 3) * W.outrun;       // don't run far ahead of the group
+          const obj = objectives[g.objective];
+          if (obj && obj.c === p.c && obj.r === p.r && obj.owner !== side) sc += W.onObjective;
+        } else if (objectives.length) {
+          const tgt = objectives.filter(o => o.owner !== side);
+          if (tgt.length) sc -= Math.min(...tgt.map(o => hexDistance(p, o))) * W.progress;
+        }
+        return sc + (stay ? 0.3 : 0);
+      };
+      let bestP = null, bestSc = score(unit, true);
+      for (const [, info] of reach.entries()) {
+        const dest = info.path[info.path.length - 1];
+        const sc = score(dest, false);
+        if (sc > bestSc || (sc === bestSc && bestP && (dest.r * 1000 + dest.c) < (bestP.r * 1000 + bestP.c))) { bestSc = sc; bestP = dest; }
+      }
+      if (bestP) events.push(...engine.moveUnit(unit.id, bestP));
+    }
+
+    // d. fire after moving (or when it chose not to move): any reasonable shot
+    if (unit.alive && !engine.winner) aiFire(engine, unit, spec, events, AI_PLAN.minShotChance);
+
+    // e. face the nearest known threat (free)
+    if (unit.alive && (spec.arc === 'front3' || isArmoredUnit(spec))) {
+      const es = known.seen.filter(e => e.alive);
+      if (es.length) {
+        const t = es.reduce((b, e) => (hexDistance(unit, e) < hexDistance(unit, b) ? e : b), es[0]);
+        const want = directionToTarget(unit, t, unit.facing);
+        if (want !== unit.facing) events.push(...engine.rotateUnit(unit.id, want, 0));
+      }
+    }
+  }
+  return events;
+}
+
+// A new fire-base post: a hex within a turn or two that sees known enemies (seen first, then remembered/guessed), or,
+// with nothing known, the next stretch of the main effort's route ahead of its lead units.
+function aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat) {
+  const range = spec.range || 6;
+  const indirect = spec.unitClass === 'mrt';
+  const maxMove = spec.unitClass === 'gun' ? 2 : Math.max(2, (spec.move || 4));
+  let targets = known.seen.filter(e => e.alive).map(e => ({ c: e.c, r: e.r, w: 1 }));
+  if (!targets.length) targets = (known.memory || []).concat(known.guesses || []).map(e => ({ c: e.c, r: e.r, w: 0.6 }));
+  if (!targets.length) {
+    const main = plan.groups.find(g => g.task === 'main');
+    if (main?.route) {
+      const lead = main.unitIds.map(id => engine.getUnit(id)).filter(u => u && u.alive).reduce((m, u) => Math.min(m, aiRemaining(main.route, u)), 99);
+      const k = Math.max(0, main.route.length - 1 - lead);
+      targets = main.route.slice(k, k + 4).map(p => ({ c: p.c, r: p.r, w: 0.5 }));
+    }
+  }
+  if (!targets.length) return null;
+  const sees = (p) => { let s = 0; for (const t of targets) { const d = hexDistance(p, t); if (d <= range && d >= 1 && (indirect || hasLOS(engine.map, p, t, 0, 0, engine.pack))) s += t.w; } return s; };
+  const here = sees(unit);
+  if (here > 0 && known.seen.length) return null; // it sees the enemy, just no shot worth taking yet
+  const taken = new Set(Object.entries(plan.posts).filter(([id]) => +id !== unit.id).map(([, p]) => p.c + ',' + p.r));
+  let best = null;
+  for (let i = 0; i < ground.passable.length; i++) {
+    if (!ground.passable[i]) continue;
+    const p = aiAt(engine, i);
+    const d = hexDistance(p, unit);
+    if (d > maxMove * 2 || taken.has(p.c + ',' + p.r)) continue;
+    if (engine.units.some(o => o.alive && o.id !== unit.id && o.loadedInId === null && o.c === p.c && o.r === p.r && o.side !== unit.side)) continue;
+    const s = sees(p);
+    if (!s) continue;
+    const sc = s * 1.2 + ground.defense[i] * 2 - threat[i] * (indirect ? 2.5 : 1.2) - d * 0.3;
+    if (!best || sc > best.sc) best = { p, sc };
+  }
+  return best ? { c: best.p.c, r: best.p.r } : null;
+}
+
+// Fire at the best target; take any shot whose hit (or pin, for steady targets) chance reaches `minChance`
+function aiFire(engine, unit, spec, events, minChance) {
+  if (!unit.alive || unit.ap < 1 || unit.fired || unit.state === 'broken') return false;
+  let best = null;
+  for (const e of engine.units) {
+    if (!e.alive || e.side === unit.side || e.loadedInId !== null) continue;
+    if (!engine.canFireAt(unit.id, e.id)) continue;
+    const odds = engine.computeFireOdds(unit, e);
+    const hit = odds.isArmored ? (odds.killChance ?? 0) : odds.hitChance;
+    const pin = !odds.isArmored && e.state === 'steady' ? (odds.pinChance || hit) : hit;
+    const finish = e.steps === 1 && hit > 0 && spec.fireEffect !== 'suppressive' ? 15 : 0;
+    const supp = spec.fireEffect === 'suppressive' && !odds.isArmored ? (e.state === 'steady' ? 12 : -15) : 0;
+    let sc = hit + (pin - hit) * 0.5 + finish + supp + (odds.isArmored ? (spec.at || 0) * 3 : 0);
+    {
+      // the breakpoint counts the cost of units destroyed: value nearly-dead, costly and already-shaken targets
+      const es = engine.getUnitSpec(e);
+      const perStep = (es?.cost || 10) / Math.max(1, e.steps);
+      sc += hit * (perStep / 40) * AI_PLAN.focus + (e.state !== 'steady' && spec.fireEffect !== 'suppressive' ? 6 * AI_PLAN.focus : 0);
+    }
+    if (Math.max(hit, pin) < minChance) continue;
+    if (!best || sc > best.sc) best = { e, sc };
+  }
+  if (!best) return false;
+  events.push(...engine.fireUnit(unit.id, best.e.id));
+  return true;
+}
+
+function aiCallSupport(engine, side, known, events) {
+  const spotters = engine.units.filter(u => u.alive && u.side === side && u.loadedInId === null && u.state === 'steady' && u.ap >= 1
+    && (engine.getUnitSpec(u)?.traits || []).includes('spotter'));
+  if (!spotters.length || !known.seen.length) return;
+  const pool = engine.supportPools?.[side] || {};
+  for (const [aKey, count] of Object.entries(pool)) {
+    if (count <= 0) continue;
+    const asset = engine.pack.supportAssets?.[aKey];
+    if (!asset || asset.type === 'smoke') continue;
+    const sp = spotters[0];
+    let best = null;
+    for (const e of known.seen) {
+      if (!engine.canCallSupport(sp.id, aKey, e)) continue;
+      const nearFriend = engine.units.some(f => f.alive && f.side === side && hexDistance(f, e) <= 1);
+      const val = (nearFriend ? -10 : 5) + known.seen.filter(o => hexDistance(o, e) <= 1).length * 3;
+      if (!best || val > best.val) best = { e, val };
+    }
+    if (best && best.val > 0) { events.push(...engine.callSupport(sp.id, aKey, best.e, 0)); return; }
+  }
 }
 // AI-END =====================================================================================
 
@@ -10633,6 +11215,34 @@ class Canvas2DRenderer {
         ctx.fillStyle = '#f2a600'; ctx.font = `700 ${Math.round(R * 0.42)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(L[k.kind] || '?', q.x, q.y + 1);
       }
+    } else if (layer === 'plan') {
+      const plan = engine.aiState?.[dbg.side]?.plan;
+      if (plan) {
+        const COL = { main: '#ec4647', support: '#f47230', firebase: '#6a4ce2', hold: '#257de0', garrison: '#257de0', reserve: '#00b894' };
+        for (const g of plan.groups) {
+          const col = COL[g.task] || '#efefef';
+          if (g.route && (g.task === 'main' || g.task === 'support')) {
+            ctx.strokeStyle = col; ctx.lineWidth = g.task === 'main' ? R * 0.2 : R * 0.12; ctx.globalAlpha = 0.85;
+            ctx.beginPath(); g.route.forEach((p, i) => { const q = at(p.c, p.r); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }); ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+          const members = [...g.unitIds, g.leaderId, ...(g.extraLeaders || [])].filter(id => id != null);
+          for (const id of members) {
+            const u = engine.getUnit(id);
+            if (!u || !u.alive || u.loadedInId !== null) continue;
+            const q = at(u.c, u.r);
+            ctx.strokeStyle = col; ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(q.x, q.y, R * 0.62, 0, Math.PI * 2); ctx.stroke();
+            const post = plan.posts?.[id];
+            if (post && (post.c !== u.c || post.r !== u.r)) {
+              const pq = at(post.c, post.r);
+              ctx.setLineDash([R * 0.15, R * 0.12]); ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(pq.x, pq.y); ctx.stroke(); ctx.setLineDash([]);
+              ctx.beginPath(); ctx.rect(pq.x - R * 0.18, pq.y - R * 0.18, R * 0.36, R * 0.36); ctx.stroke();
+            }
+          }
+        }
+      }
     } else if (layer === 'intel') {
       const ring = (c, r, color, dash, label) => {
         const q = at(c, r);
@@ -10648,9 +11258,11 @@ class Canvas2DRenderer {
   }
 
   drawAIDebugLabel(ctx, dbg) {
-    const NAMES = { defense: 'Defensibility', fire: 'Fields of fire', threat: 'Threat (expected hits)', approaches: 'Approaches (dashed = flank)', key: 'Key terrain (O overwatch, S strongpoint, C crossing, K choke)', intel: 'Known enemy (solid seen, dashed last seen, dotted guess)' };
+    const NAMES = { plan: 'Plan (red main, orange support, violet fire base, blue hold, green reserve; squares = posts)', defense: 'Defensibility', fire: 'Fields of fire', threat: 'Threat (expected hits)', approaches: 'Approaches (dashed = flank)', key: 'Key terrain (O overwatch, S strongpoint, C crossing, K choke)', intel: 'Known enemy (solid seen, dashed last seen, dotted guess)' };
     const g = dbg.data.ground;
-    const text = `AI view · ${dbg.side} · ${NAMES[dbg.layer]} · ground ${g.ms} ms   [Shift+G layer, Shift+H side, Shift+N numbers]`;
+    const plan = dbg.layer === 'plan' ? dbg.data.plan : null;
+    const extra = dbg.layer === 'plan' ? (plan ? ` · ${plan.log[plan.log.length - 1] || ''}` : ' · no plan (Commander AI only)') : '';
+    const text = `AI view · ${dbg.side} · ${NAMES[dbg.layer]}${extra} · ground ${g.ms} ms   [Shift+G layer, Shift+H side, Shift+N numbers]`;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.font = '700 13px sans-serif';
@@ -11834,6 +12446,15 @@ class TacticalShell {
     document.getElementById('victory-overlay').classList.remove('open');
     this.isReplaying = false;
     this.lastTurnReplay = null;
+    // Commander AI (src/ai.js): AI sides make their plan and deploy to fit it, once, before the first turn
+    if (!opts.preserveInitialSnapshot && this.engine && this.engine.turn === 1 && typeof aiDeploy === 'function') {
+      const prof = (this.activePack.aiProfiles || BUILTIN_AI_PROFILES)[playableAIProfile(this.activePack, this.aiProfile)];
+      if (prof?.engine === 'plan') {
+        for (const sd of this.engine.sides) {
+          if (this.isAISide(sd) && !this.engine.aiState?.[sd]?.plan) aiDeploy(this.engine, sd);
+        }
+      }
+    }
     if (!opts.preserveInitialSnapshot && this.engine) {
       this.initialBattleSnapshot = this.engine.exportSnapshot({
         gameMode: this.gameMode,
@@ -12058,7 +12679,7 @@ class TacticalShell {
     if (!this._aiDebugCache || this._aiDebugCache.key !== key || this._aiDebugCache.engine !== e) {
       this._aiDebugCache = { key, engine: e, data: aiDebugSnapshot(e, side) };
     }
-    return { layer: dbg.layer, side, numbers: !!dbg.numbers, data: this._aiDebugCache.data };
+    return { layer: dbg.layer, side, numbers: !!dbg.numbers, data: { ...this._aiDebugCache.data, plan: e.aiState?.[side]?.plan || null } };
   }
 
   buildOverlays() {
@@ -15459,7 +16080,7 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('keydown', (e) => {
     // AI debug overlay (development aid, see docs/AI_OVERHAUL.md): Shift+G layer, Shift+H side, Shift+N numbers
     if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && /^Key[GHN]$/.test(e.code) && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
-      const LAYERS = [null, 'defense', 'fire', 'threat', 'approaches', 'key', 'intel'];
+      const LAYERS = [null, 'plan', 'defense', 'fire', 'threat', 'approaches', 'key', 'intel'];
       app.aiDebug ??= { layer: null, side: null, numbers: false };
       if (e.code === 'KeyG') app.aiDebug.layer = LAYERS[(LAYERS.indexOf(app.aiDebug.layer) + 1) % LAYERS.length];
       if (e.code === 'KeyH' && app.engine) { const sd = app.engine.sides; const cur = app.buildAIDebugOverlay()?.side || sd[0]; app.aiDebug.side = sd[(sd.indexOf(cur) + 1) % sd.length]; }
