@@ -3622,7 +3622,8 @@ const ENGAGEMENT_TYPES = {
     attackerRatio: 1.6,
     defenderRatio: 1.0,
     defaultTurns: 10,
-    summary: 'Defender holds a central stronghold surrounded on two flanks (1.6:1 pts, 10t; hold ≥1 obj).'
+    defenderBreakpoint: false,   // the defender fights to the last: no army breakpoint (the attacker keeps its own)
+    summary: 'Defender holds a central stronghold surrounded on two flanks (1.6:1 pts, 10t; hold ≥1 obj). The defender never breaks: it must be wiped out or lose every objective.'
   }
 };
 
@@ -7046,7 +7047,9 @@ class GameEngine {
     // 2. Army Breakpoint check
     const bp = this.breakpointPct ?? this.rules.breakpointPct ?? 75;
     if (bp > 0 && bp <= 100) {
+      const engSpec = getEngagementSpec(this.engagementType || 'meeting');
       for (const s of this.sides) {
+        if (engSpec.defenderBreakpoint === false && s === this.defenderSide) continue; // fights to the last
         const stats = this.getLostForceStats(s);
         if (stats.startPts > 0 && stats.lostPct >= bp) {
           this.winner = this.getOpponentSide(s);
@@ -13582,10 +13585,12 @@ class TacticalShell {
     const obj1 = this.engine.objectives.filter(o => o.owner === s1).length;
     const loss0 = Math.round(this.engine.getLostForceStats(s0).lostPct);
     const loss1 = Math.round(this.engine.getLostForceStats(s1).lostPct);
+    // a side with no breakpoint (Last Stand defender) shows its losses without the break threshold in mind
+    const noBreak = (s) => getEngagementSpec(this.engine.engagementType || 'meeting').defenderBreakpoint === false && s === this.engine.defenderSide;
     const p0 = pack.factions?.[s0]?.palette?.light || '#93c5fd';
     const p1 = pack.factions?.[s1]?.palette?.light || '#fca5a5';
     document.getElementById('hx-vp-chip').innerHTML =
-      `<span style="color:${p0}"><strong>${obj0}</strong> (${loss0}%)</span><span>vs</span><span style="color:${p1}"><strong>${obj1}</strong> (${loss1}%)</span>`;
+      `<span style="color:${p0}" title="${noBreak(s0) ? 'Objectives held (losses; this side never breaks)' : `Objectives held (losses; breaks at ${this.engine.breakpointPct}%)`}"><strong>${obj0}</strong> (${loss0}%${noBreak(s0) ? ' ∞' : ''})</span><span>vs</span><span style="color:${p1}" title="${noBreak(s1) ? 'Objectives held (losses; this side never breaks)' : `Objectives held (losses; breaks at ${this.engine.breakpointPct}%)`}"><strong>${obj1}</strong> (${loss1}%${noBreak(s1) ? ' ∞' : ''})</span>`;
 
     // Buttons
     document.getElementById('hx-undo').disabled = isDeploy || !this.lastMoveSnapshot || this.animator.isBusy();
