@@ -7359,8 +7359,9 @@ function runAITurn(engine, profileKey = null) {
           const support = cls === 'mg' || cls === 'mrt' || cls === 'gun';
           if (support) tacticalBonus -= adjSteady * 4 + adjShaken * 2;
           else if (cls === 'inf') tacticalBonus += -adjSteady * 2.6 * (1.2 - effAgg) + Math.min(1, adjShaken) * 1.6;
-          if (closeFighter) {
-            // SMG squads want to end 2 hexes from the nearest enemy (Close Range, out of assault reach)
+          if (closeFighter && !isEngDef) {
+            // SMG squads want to end 2 hexes from the nearest enemy (Close Range, out of assault reach);
+            // defenders in an assault / last stand hold their cover and objectives instead
             const dNear = enemies.reduce((m, en) => Math.min(m, hexDistance(dest, en)), 99);
             if (dNear >= 2 && dNear <= spec.closeRange) tacticalBonus += 2.6;
             else if (dNear === spec.closeRange + 1) tacticalBonus += 1.0;
