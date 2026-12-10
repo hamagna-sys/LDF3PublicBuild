@@ -8149,8 +8149,9 @@ function aiDebugSnapshot(engine, side) {
 
 const AI_PLAN = {
   reserveShare: 0.2,
-  attackReserve: true,      // attackers in Assault / Last Stand hold a reserve too
+  attackReserve: false,     // attackers in Assault / Last Stand hold a reserve too (tested: costs wins)
   fireFirstAttack: 15,      // attackers take a shot at least this good (hit or pin %) before moving
+  attackFireClasses: ['mg', 'mrt', 'gun'],   // attackers: these stay back as the fire base; the rest advance
   maxTargets: 9,            // most objectives attacked at once (main effort + supporting attacks)
   maxTargetsAssault: 1,     // Assault: one objective at a time (Last Stand needs them all, so it attacks them together)        // share of manoeuvre units held back (forces of 5+ manoeuvre units)
   supportShare: 0.35,       // share of the rest given to a supporting effort (when there is one)
@@ -8181,7 +8182,7 @@ const AI_PLAN = {
   },
   w: {
     cover: 3.0, threat: 2.2, attackThreat: 1.1, adjSteady: 3.5, crowd: 0.7, progress: 2.0, cohesion: 1.0, outrun: 0.8,
-    onObjective: 8, post: 2.5, atPost: 3.0, leaderGap: 2.0
+    onObjective: 8, post: 2.5, atPost: 3.0, leaderGap: 2.0, shot: 3
   }
 };
 
@@ -8231,7 +8232,8 @@ function aiMakePlan(engine, side, reason = 'initial') {
   const enemy = engine.sides.find(s => s !== side);
   const objectives = engine.objectives || [];
   const mine = engine.units.filter(u => u.alive && u.side === side);
-  const fireUnits = mine.filter(u => AI_FIRE_CLASSES.has(aiUnitClass(engine, u)));
+  const fireSet = mission === 'defend' ? AI_FIRE_CLASSES : new Set(AI_PLAN.attackFireClasses);
+  const fireUnits = mine.filter(u => fireSet.has(aiUnitClass(engine, u)));
   const leaders = mine.filter(u => aiUnitClass(engine, u) === 'ldr');
   const manoeuvre = mine.filter(u => !fireUnits.includes(u) && !leaders.includes(u));
   const groups = [];
@@ -8665,6 +8667,7 @@ function aiPlanTurn(engine, profile) {
     // c. move
     if (unit.alive && unit.ap >= 1 && !unit.moved && !(settled && atPost) && !stay) {
       const reach = engine.computeReachable(unit);
+      const seenNow = attacking && W.shot ? known.seen.filter(e => e.alive && e.loadedInId === null) : [];
       const score = (p, stay) => {
         const i = aiIdx(engine, p);
         let sc = ground.defense[i] * W.cover - threat[i] * (attacking ? W.attackThreat : W.threat) * (task === 'reserve' ? 1.6 : 1) * (phase === 'assault' || allOut ? 0.6 : 1);
@@ -8673,6 +8676,8 @@ function aiPlanTurn(engine, profile) {
         for (const f of engine.units) if (f.alive && f.side === side && f.id !== unit.id && f.loadedInId === null && hexDistance(p, f) === 1) crowd++;
         sc -= adjSteady * W.adjSteady * (attacking ? 0.8 : 1.3);
         if (attacking) sc += Math.min(1, adjShaken) * 1.6;     // next to a shaken enemy: ready to assault
+        // attackers like hexes they can shoot from (spotted enemies only): close to fighting range
+        if (attacking && W.shot && seenNow.length && !unit.fired) sc += aiShotFrom(engine, unit, p, seenNow) / 100 * W.shot;
         sc -= Math.max(0, crowd - 1) * W.crowd;
         if (task === 'leader') {
           const mates = (g ? g.unitIds : []).map(id => engine.getUnit(id)).filter(m => m && m.alive && m.loadedInId === null);
@@ -8952,10 +8957,10 @@ function aiCounterAttack(engine, side, plan, known, lastChance) {
 }
 
 // What a unit could shoot from hex p (best hit/pin chance against visible enemies), without moving it
-function aiShotFrom(engine, unit, p) {
+function aiShotFrom(engine, unit, p, targets = null) {
   const v = { ...unit, c: p.c, r: p.r, floor: 0, ap: Math.max(1, unit.ap), fired: false };
   let best = 0;
-  for (const e of engine.units) {
+  for (const e of (targets || engine.units)) {
     if (!e.alive || e.side === unit.side || e.loadedInId !== null) continue;
     v.facing = directionToTarget(p, e, unit.facing);
     if (engine.getFireBlockReason(v, e) !== null) continue;
