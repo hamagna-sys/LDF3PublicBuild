@@ -8176,13 +8176,15 @@ const AI_PLAN = {
     counterRatio: 0.8,      // reserve counter-attacks a lost objective with at least this share of the enemy's strength there
     shiftPressure: 3,       // known enemy steps within 4 hexes of an objective that make it "under attack"
     holdZone: 2,            // holders may shift this far from their objective to find a shot
+    fbRadius: 4,            // defending fire base: furthest from a kept objective
+    resMin: 6,              // manoeuvre units needed before a reserve is held (a 5-unit Nationalist army does better without one)
     lastStandKeep: 2,       // Last Stand defender: objectives it sets out to keep (one wins; with no breakpoint, two hold up better)
     outpost: 1,             // units left at an objective the defender does not set out to keep
     finalTurns: 1           // turns left that count as "the end": push if losing, hold if winning
   },
   w: {
     cover: 3.0, threat: 2.2, attackThreat: 1.1, adjSteady: 3.5, crowd: 0.7, progress: 2.0, cohesion: 1.0, outrun: 0.8,
-    onObjective: 8, post: 2.5, atPost: 3.0, leaderGap: 2.0, shot: 3
+    onObjective: 8, post: 2.5, atPost: 3.0, leaderGap: 2.0, shot: 3, value: 0.5
   }
 };
 
@@ -8269,7 +8271,7 @@ function aiMakePlan(engine, side, reason = 'initial') {
     const totalThreat = threatOf.filter(t => keepSet.has(t.oi)).reduce((a, t) => a + t.value, 0) || 1;
     // reserve first, from the units nearest the middle of the objectives
     const centre = objectives.length ? { c: Math.round(objectives.reduce((a, o) => a + o.c, 0) / objectives.length), r: Math.round(objectives.reduce((a, o) => a + o.r, 0) / objectives.length) } : { c: 0, r: 0 };
-    const nRes = manoeuvre.length >= 5 ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
+    const nRes = manoeuvre.length >= AI_PLAN.t.resMin ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
     const pool = manoeuvre.slice().sort((a, b) => hexDistance(a, centre) - hexDistance(b, centre) || a.id - b.id);
     const reserve = group('reserve', threatOf[0]?.oi ?? null, null);
     reserve.unitIds = pool.splice(0, nRes).map(u => u.id);
@@ -8337,7 +8339,7 @@ function aiMakePlan(engine, side, reason = 'initial') {
           const p = aiAt(engine, i);
           if (spec?.unitClass === 'gun' && hexDistance(p, u) > 3) continue;
           const dObj = Math.min(...objectives.filter((o, oi) => keepSet.has(oi)).map(o => hexDistance(p, o)));
-          if (dObj > 4) continue;
+          if (dObj > AI_PLAN.t.fbRadius) continue;
           let sees = 0;
           threatOf.forEach((t, k) => {
             const w = !keepSet.has(t.oi) ? 0.2 : (k === 0 ? 1 : 0.6);
@@ -8371,7 +8373,7 @@ function aiMakePlan(engine, side, reason = 'initial') {
     const ownedNow = objectives.filter(o => o.owner === side).length;
     const needTotal = eng === 'last_stand' ? objectives.length : Math.floor(objectives.length / 2) + 1;
     const needMore = Math.max(1, needTotal - ownedNow);
-    const nRes = manoeuvre.length >= 5 && AI_PLAN.reserveShare > 0 && !(mission === 'attack' && !AI_PLAN.attackReserve) ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
+    const nRes = manoeuvre.length >= AI_PLAN.t.resMin && AI_PLAN.reserveShare > 0 && !(mission === 'attack' && !AI_PLAN.attackReserve) ? Math.max(1, Math.round(manoeuvre.length * AI_PLAN.reserveShare)) : 0;
     const attackers = manoeuvre.length - nRes;
     // one attack group per objective we need, best first; at least 2 units per group
     const targets = [];
@@ -8591,6 +8593,15 @@ function aiPlanTurn(engine, profile) {
   const isLeader = (u) => aiUnitClass(engine, u) === 'ldr';
   units.sort((a, b) => (isLeader(a) - isLeader(b)) || ((rank[groupOf.get(a.id)?.task] ?? 5) - (rank[groupOf.get(b.id)?.task] ?? 5)) || a.id - b.id);
 
+  // what a unit is worth: the breakpoint counts the points of units destroyed, so a unit that costs more than
+  // the force's average (and one that is down to its last step) is worth more care in the open
+  const nStart = engine.units.filter(u => u.side === side).length, startPts = engine.startingForcePoints?.[side] || 1;
+  const riskOf = (u, spec) => {
+    if (!W.value) return 1;
+    const rel = (spec?.cost || 10) * nStart / startPts;
+    return Math.max(0.6, Math.min(2.5, 1 + W.value * (rel - 1))) * (u.steps <= 1 && (spec?.steps || 1) > 1 ? 1 + W.value * 0.5 : 1);
+  };
+
   // group progress: median remaining distance along the route, so units don't run ahead of their group
   const groupProgress = new Map();
   for (const g of plan.groups) {
@@ -8668,9 +8679,10 @@ function aiPlanTurn(engine, profile) {
     if (unit.alive && unit.ap >= 1 && !unit.moved && !(settled && atPost) && !stay) {
       const reach = engine.computeReachable(unit);
       const seenNow = attacking && W.shot ? known.seen.filter(e => e.alive && e.loadedInId === null) : [];
+      const risk = riskOf(unit, spec);
       const score = (p, stay) => {
         const i = aiIdx(engine, p);
-        let sc = ground.defense[i] * W.cover - threat[i] * (attacking ? W.attackThreat : W.threat) * (task === 'reserve' ? 1.6 : 1) * (phase === 'assault' || allOut ? 0.6 : 1);
+        let sc = ground.defense[i] * W.cover - threat[i] * (attacking ? W.attackThreat : W.threat) * (task === 'reserve' ? 1.6 : 1) * (phase === 'assault' || allOut ? 0.6 : 1) * risk;
         let adjSteady = 0, adjShaken = 0, crowd = 0;
         for (const e of visibleEnemies()) { const d = hexDistance(p, e); if (d === 1) { if (e.state === 'steady') adjSteady++; else adjShaken++; } }
         for (const f of engine.units) if (f.alive && f.side === side && f.id !== unit.id && f.loadedInId === null && hexDistance(p, f) === 1) crowd++;
