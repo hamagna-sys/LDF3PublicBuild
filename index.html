@@ -2110,17 +2110,15 @@ const SAMPLE_TERRAIN = {
   }
 };
 
-// hidden: kept for tests/tuning but not offered in the game (Balanced is the baseline being tuned)
+// The two AIs a player can pick. Balanced is the original rule-based AI, kept as the yardstick; the old
+// Aggressive / Defensive / Flanker styles were removed (Dec 2026) and may return as personalities on Commander.
 const BUILTIN_AI_PROFILES = {
   balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4, focusFire: 1.5 },
-  aggressive: { key: 'aggressive', hidden: true, name: 'Aggressive', aggression: 0.9, flankWeight: 0.5,  coverWeight: 0.2, transportUnloadDist: 2 },
-  defensive:  { key: 'defensive', hidden: true,  name: 'Defensive',  aggression: 0.2, flankWeight: 0.2,  coverWeight: 0.9, transportUnloadDist: 6 },
-  flanker:    { key: 'flanker', hidden: true,    name: 'Flanker',    aggression: 0.6, flankWeight: 0.95, coverWeight: 0.5, transportUnloadDist: 4 },
   // The planning AI (src/ai.js, docs/AI_OVERHAUL.md): makes a plan at battle start and plays to it
   commander:  { key: 'commander', name: 'Commander (beta)', engine: 'plan', aggression: 0.5, flankWeight: 0.4, coverWeight: 0.6, transportUnloadDist: 4 }
 };
 
-// AI profile a player can pick: a hidden or unknown key falls back to Balanced
+// AI profile a player can pick: a hidden or unknown key (e.g. a removed style in an old save) falls back to Balanced
 function playableAIProfile(pack, key) {
   const profs = pack?.aiProfiles || BUILTIN_AI_PROFILES;
   return (key && profs[key] && !profs[key].hidden) ? key : 'balanced';
@@ -7238,7 +7236,7 @@ class GameEngine {
 }
 
 /**
- * Tactical AI with 4 Personalities (balanced, aggressive, defensive, flanker).
+ * The Balanced AI (rule-based, unit by unit); profiles with engine 'plan' hand over to the Commander (src/ai.js).
  * 100% deterministic via engine.rng.
  */
 function runAITurn(engine, profileKey = null) {
