@@ -8152,6 +8152,7 @@ const AI_PLAN = {
   attackReserve: false,     // attackers in Assault / Last Stand hold a reserve too (tested: costs wins)
   fireFirstAttack: 15,      // attackers take a shot at least this good (hit or pin %) before moving
   attackFireClasses: ['mg', 'mrt', 'gun'],   // attackers: these stay back as the fire base; the rest advance
+  lastStandFireClasses: ['gun'],            // Last Stand attackers: only guns stay back; MGs and mortars go with the infantry
   maxTargets: 9,            // most objectives attacked at once (main effort + supporting attacks)
   maxTargetsAssault: 1,     // Assault: one objective at a time (Last Stand needs them all, so it attacks them together)        // share of manoeuvre units held back (forces of 5+ manoeuvre units)
   supportShare: 0.35,       // share of the rest given to a supporting effort (when there is one)
@@ -8234,7 +8235,7 @@ function aiMakePlan(engine, side, reason = 'initial') {
   const enemy = engine.sides.find(s => s !== side);
   const objectives = engine.objectives || [];
   const mine = engine.units.filter(u => u.alive && u.side === side);
-  const fireSet = mission === 'defend' ? AI_FIRE_CLASSES : new Set(AI_PLAN.attackFireClasses);
+  const fireSet = mission === 'defend' ? AI_FIRE_CLASSES : new Set(engine.engagementType === 'last_stand' && AI_PLAN.lastStandFireClasses ? AI_PLAN.lastStandFireClasses : AI_PLAN.attackFireClasses);
   const fireUnits = mine.filter(u => fireSet.has(aiUnitClass(engine, u)));
   const leaders = mine.filter(u => aiUnitClass(engine, u) === 'ldr');
   const manoeuvre = mine.filter(u => !fireUnits.includes(u) && !leaders.includes(u));
