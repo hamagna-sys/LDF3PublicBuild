@@ -15119,13 +15119,6 @@ class TacticalShell {
               </select>
             </div>
             <div class="field-row">
-              <label for="fp-faction">Faction</label>
-              <select id="fp-faction" ${baseMode !== 'vs_ai' ? 'disabled' : ''}>
-                <option value="${s0}" ${chosenFaction === s0 ? 'selected' : ''}>${pack.factions[s0]?.name || s0}</option>
-                <option value="${s1}" ${chosenFaction === s1 ? 'selected' : ''}>${pack.factions[s1]?.name || s1}</option>
-              </select>
-            </div>
-            <div class="field-row">
               <label for="fp-engagement">Engagement</label>
               <select id="fp-engagement">
                 ${Object.values(ENGAGEMENT_TYPES).filter(e => !e.hidden || e.key === state.engagementType).map(e => `<option value="${e.key}" ${state.engagementType === e.key ? 'selected' : ''}>${e.name}</option>`).join('')}
@@ -15170,14 +15163,7 @@ class TacticalShell {
               </select>
             </div>`;
             }).join('') : ''}
-            ${fold('battle', 'Era & Size', `${state.era === 'all' ? 'All Eras' : ((pack.eras || []).find(e => e.key === state.era)?.name?.split(' — ')[0] || state.era)} · ${state.size}`, `
-            <div class="field-row">
-              <label for="fp-era">Historical Era</label>
-              <select id="fp-era">
-                <option value="all" ${state.era === 'all' ? 'selected' : ''}>All Eras (1936&ndash;1939)</option>
-                ${(pack.eras || []).map(e => `<option value="${e.key}" ${state.era === e.key ? 'selected' : ''}>${e.name}</option>`).join('')}
-              </select>
-            </div>
+            ${fold('battle', 'Map Size', `${state.size}`, `
             <div class="field-row">
               <label for="fp-size">Map Size</label>
               <select id="fp-size">
@@ -15189,6 +15175,20 @@ class TacticalShell {
           
             </div>
             <div class="fp-tab-panel" data-panel="forces" ${state.setupTab === 'forces' ? '' : 'hidden'}>
+            <div class="field-row">
+              <label for="fp-faction">Faction</label>
+              <select id="fp-faction" ${baseMode !== 'vs_ai' ? 'disabled' : ''}>
+                <option value="${s0}" ${chosenFaction === s0 ? 'selected' : ''}>${pack.factions[s0]?.name || s0}</option>
+                <option value="${s1}" ${chosenFaction === s1 ? 'selected' : ''}>${pack.factions[s1]?.name || s1}</option>
+              </select>
+            </div>
+              <div class="field-row">
+              <label for="fp-era">Historical Era</label>
+              <select id="fp-era">
+                <option value="all" ${state.era === 'all' ? 'selected' : ''}>All Eras (1936&ndash;1939)</option>
+                ${(pack.eras || []).map(e => `<option value="${e.key}" ${state.era === e.key ? 'selected' : ''}>${e.name}</option>`).join('')}
+              </select>
+            </div>
               <div class="field-row">
               <label for="fp-budget">Base Budget</label>
               <select id="fp-budget">
