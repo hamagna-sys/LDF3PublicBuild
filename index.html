@@ -2863,8 +2863,10 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   // Auto: a size- and level-based number of landforms (one of them often a long ridge)
   const autoHills = hillCountVal === 'auto';
   const area = width * height;
+  // Feature counts keep the density the 16x12 maps had (192 hexes): 20x14 is about 1.5x that, 24x16 2x
+  const areaK = area / 192;
   const landformCount = typeof hillCountVal === 'number' ? hillCountVal
-    : (maxElev === 0 ? 0 : Math.min(6, ({ low: 1, med: 2, high: 3, rugged: 4 }[hillsLvl] || 2) + (area > 300 ? 1 : 0) + (area > 520 ? 1 : 0)));
+    : (maxElev === 0 ? 0 : Math.min(6, Math.max(1, Math.round(({ low: 1, med: 2, high: 3, rugged: 4 }[hillsLvl] || 2) * areaK))));
   const makeRidge = landformCount >= 1 && (autoHills ? rng.chance(0.7) : landformCount >= 3 && rng.chance(0.5));
   if (landformCount > 0 && maxElev > 0) {
     // Place N well-spaced organic elliptical hills (the first may be a long ridge) + subtle contour warp
@@ -2872,7 +2874,9 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     const centers = [];
     const areaPerHill = (width * height) / hillCountVal;
     let minSep = Math.max(3.2, Math.sqrt(areaPerHill) * 0.64);
-    const radiusScale = hillCountVal >= 4 ? 0.84 : (hillCountVal === 3 ? 0.94 : 1.06);
+    // crowding: hills shrink when there are many for the map's area (not for the count alone)
+    const hillsPerK = hillCountVal / Math.max(1, areaK);
+    const radiusScale = hillsPerK >= 3.5 ? 0.84 : (hillsPerK >= 2.5 ? 0.94 : 1.06);
     for (let i = 0; i < hillCountVal; i++) {
       let placed = null;
       for (let attempt = 0; attempt < 90; attempt++) {
@@ -3289,7 +3293,7 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   }
 
   // 4. Natural Roadside Hamlets, Masias & Dry-Stone Walls
-  const hamletCount = villLvl === 'high' ? 2 : villLvl === 'med' ? 1 : (rng.chance(0.65) ? 1 : 0);
+  const hamletCount = Math.min(5, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.65 * areaK + rng.next()));
   const hamletAnchors = [];
   const roadCandidates = [];
   for (let r = 2; r < height - 2; r++) {
@@ -3321,10 +3325,11 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     hamletAnchors.push(cand);
   }
 
-  const bldgTarget = villLvl === 'high' ? 7 : villLvl === 'med' ? 5 : 3;
+  // villages grow gently with the map (square root of the area)
+  const bldgTarget = Math.round((villLvl === 'high' ? 7 : villLvl === 'med' ? 5 : 3) * Math.sqrt(Math.max(1, areaK)));
   for (const anchor of hamletAnchors) {
     let placed = 0;
-    const rad = villLvl === 'high' ? 3 : 2;
+    const rad = villLvl === 'high' || bldgTarget > 6 ? 3 : 2;
     const ring = [];
     for (let r = 1; r < height - 1; r++) {
       for (let c = 2; c < width - 2; c++) {
@@ -3364,9 +3369,9 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   }
 
   // 4b. Isolated masias (farmsteads): a farmhouse with a yard wall, away from the hamlets
-  const masiaCount = villLvl === 'high' ? 2 : villLvl === 'med' ? (area > 260 ? 2 : 1) : (rng.chance(0.5) ? 1 : 0);
+  const masiaCount = Math.min(6, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.5 * areaK + rng.next()));
   const masias = [];
-  for (let tries = 0; tries < 120 && masias.length < masiaCount; tries++) {
+  for (let tries = 0; tries < 120 * Math.max(1, masiaCount) && masias.length < masiaCount; tries++) {
     const c = rng.int(3, width - 4), r = rng.int(1, height - 2);
     const cell = getMapCell(map, c, r);
     if (cell.terrain !== 'open') continue;
@@ -3472,6 +3477,27 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     }
     if (!sd) break;
     grow(sd, rng.int(3, 6), rng.chance(0.6) ? 'woods' : 'scrub');
+  }
+
+  // Middle of the map (where the attacker crosses): keep at least the cover a 16x12 map had there.
+  // Woods level sets the floor, so the open regions (Meseta) stay more open than the wooded north.
+  {
+    const midLo = Math.floor(width * 0.3), midHi = Math.ceil(width * 0.7) - 1;
+    const mid = cells.filter(x => x.c >= midLo && x.c <= midHi);
+    const floor = woodsLvl === 'high' ? 0.46 : woodsLvl === 'med' ? 0.42 : 0.36;
+    for (let pass = 0; pass < 24; pass++) {
+      if (mid.filter(coverAt).length >= mid.length * floor) break;
+      let sd = null;
+      for (let k = 0; k < 60 && !sd; k++) {
+        const c = rng.int(midLo, midHi), r = rng.int(0, height - 1);
+        // seed away from existing cover, so the fill breaks up open ground instead of thickening woods
+        if (canGrow(c, r) && !hexNeighbors(c, r, width, height).some(n => coverAt(getMapCell(map, n.c, n.r)))) sd = { c, r };
+      }
+      if (!sd) break;
+      const kind = rng.next();
+      if (kind < 0.15) { getMapCell(map, sd.c, sd.r).terrain = 'wall'; continue; }
+      grow(sd, rng.int(2, 4), kind < 0.75 ? 'scrub' : 'woods');
+    }
   }
 
   // 6. Light Tactical Fortifications ONLY on natural chokepoints
