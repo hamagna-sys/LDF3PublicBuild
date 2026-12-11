@@ -3636,6 +3636,9 @@ const ENGAGEMENT_TYPES = {
     asymmetric: true,
     attackerRatio: 1.2,
     attackerRatioByWidth: { 20: 1.3, 24: 1.3 },   // larger maps: more ground to cross under fire
+    // Era adjustments added to the ratio (tested Commander vs Commander, 20x14): the summer 1936 columns had
+    // slow tanks and militia, so the attacker needs more; from 1937 armies were stronger on the attack
+    attackerRatioByEra: { summer_1936: 0.3, '1937': -0.05, '1938_39': -0.05 },
     defenderRatio: 1.0,
     defaultTurns: 14,
     summary: 'Attacker storms a fortified trench & barricade line (1.3:1 pts; 14t; Defender wins ties).'
@@ -3648,6 +3651,7 @@ const ENGAGEMENT_TYPES = {
     attackerRatio: 1.4,
     defenderRatio: 1.0,
     defaultTurns: 10,
+    attackerRatioByEra: { '1937': -0.05, '1938_39': -0.1 },   // era adjustments added to the ratio
     defenderBreakpoint: false,   // the defender fights to the last: no army breakpoint (the attacker keeps its own)
     summary: 'Defender holds a central stronghold surrounded on two flanks (1.4:1 pts, 10t; hold ≥1 obj). The defender never breaks: it must be wiped out or lose every objective.'
   }
@@ -3658,19 +3662,21 @@ function getEngagementSpec(key) {
 }
 
 // Attacker points ratio for an engagement on a map of this width (engagement attackerRatioByWidth overrides:
-// the widest listed width not above the map's)
-function getAttackerRatio(engagementKey, width = 16) {
+// the widest listed width not above the map's), plus the engagement's attackerRatioByEra adjustment for the
+// battle's era ('all' or none: no adjustment)
+function getAttackerRatio(engagementKey, width = 16, era = null) {
   const eng = getEngagementSpec(engagementKey);
   let ratio = eng.attackerRatio || 1, best = -1;
   for (const [w, r] of Object.entries(eng.attackerRatioByWidth || {})) if (Number(w) <= width && Number(w) > best) { best = Number(w); ratio = r; }
-  return ratio;
+  const adj = era && eng.attackerRatioByEra ? (eng.attackerRatioByEra[era] || 0) : 0;
+  return Math.round((ratio + adj) * 100) / 100;
 }
 
-function getEngagementBudget(baseBudget, engagementKey, isAttacker, width = 16) {
+function getEngagementBudget(baseBudget, engagementKey, isAttacker, width = 16, era = null) {
   if (!baseBudget || baseBudget <= 0) return 0;
   const eng = getEngagementSpec(engagementKey);
   if (!eng.asymmetric) return baseBudget;
-  const ratio = isAttacker ? getAttackerRatio(engagementKey, width) : eng.defenderRatio;
+  const ratio = isAttacker ? getAttackerRatio(engagementKey, width, era) : eng.defenderRatio;
   return Math.round((baseBudget * ratio) / 10) * 10;
 }
 
@@ -3710,13 +3716,13 @@ function isHexInDeployZone(map, c, r, sideIdx, engagementType = 'meeting', defen
  * (deployZoneFill of its hexes, leaving room to move). Attackers in asymmetric battles get headroom in
  * proportion to the square root of their points ratio. 16x12 meeting: 14 units.
  */
-function getForceUnitCap(width, height, engagementType = 'meeting', isAttacker = false, rules = {}) {
+function getForceUnitCap(width, height, engagementType = 'meeting', isAttacker = false, rules = {}, era = null) {
   const fs = { hexesPerUnit: 13.7, deployZoneFill: 0.7, minUnits: 4, ...(rules.forceSize || {}) };
   const eng = getEngagementSpec(engagementType);
   const sideIdx = eng.asymmetric ? (isAttacker ? 0 : 1) : 0;
   let zone = 0;
   for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) if (isHexInDeployZone({ width, height }, c, r, sideIdx, eng.key, 1, 0)) zone++;
-  const head = eng.asymmetric && isAttacker && fs.attackerHeadroom !== 'none' ? Math.sqrt(Math.max(1, getAttackerRatio(eng.key, width))) : 1;
+  const head = eng.asymmetric && isAttacker && fs.attackerHeadroom !== 'none' ? Math.sqrt(Math.max(1, getAttackerRatio(eng.key, width, era))) : 1;
   const byMap = Math.round((width * height / fs.hexesPerUnit) * head);
   const byZone = Math.floor(zone * fs.deployZoneFill);
   return Math.max(fs.minUnits, Math.min(byMap, byZone));
@@ -14845,7 +14851,7 @@ class TacticalShell {
     const getSideUnitCap = (side) => {
       const [w, h] = (state.size || '20x14').split('x').map(Number);
       const ri = getRoleInfo();
-      return getForceUnitCap(w || 16, h || 12, state.engagementType, ri.asymmetric && ri.attackerSide === side, pack.rules || {});
+      return getForceUnitCap(w || 16, h || 12, state.engagementType, ri.asymmetric && ri.attackerSide === side, pack.rules || {}, state.era);
     };
     const getRoleInfo = () => {
       const eng = getEngagementSpec(state.engagementType);
@@ -14874,7 +14880,7 @@ class TacticalShell {
       if (state.budget === 0) return 0;
       const ri = getRoleInfo();
       if (!ri.asymmetric) return state.budget;
-      return getEngagementBudget(state.budget, state.engagementType, sideKey === ri.attackerSide, mapWidth());
+      return getEngagementBudget(state.budget, state.engagementType, sideKey === ri.attackerSide, mapWidth(), state.era);
     };
 
     const getEffectiveTurns = () => {
@@ -14908,8 +14914,8 @@ class TacticalShell {
       if (!ri.asymmetric && OBJECTIVE_PLACEMENTS.find(p => p.key === state.objectivePlacement)?.asymmetricOnly) {
         state.objectivePlacement = 'auto';
       }
-      const atkPts = ri.asymmetric && state.budget > 0 ? getEngagementBudget(state.budget, state.engagementType, true, mapWidth()) : state.budget;
-      const defPts = ri.asymmetric && state.budget > 0 ? getEngagementBudget(state.budget, state.engagementType, false, mapWidth()) : state.budget;
+      const atkPts = ri.asymmetric && state.budget > 0 ? getEngagementBudget(state.budget, state.engagementType, true, mapWidth(), state.era) : state.budget;
+      const defPts = ri.asymmetric && state.budget > 0 ? getEngagementBudget(state.budget, state.engagementType, false, mapWidth(), state.era) : state.budget;
       const budgetLabel = state.budget === 0
         ? 'Unlimited'
         : (ri.asymmetric ? `${atkPts} ATK / ${defPts} DEF` : `${state.budget} pts`);
@@ -14929,7 +14935,7 @@ class TacticalShell {
                 ${!ri.asymmetric ? `
                   <option value="symmetric" selected>Symmetric (1:1)</option>
                 ` : (baseMode === 'vs_ai' ? `
-                  <option value="attacker" ${state.playerRole === 'attacker' ? 'selected' : ''}>Attacker (${getAttackerRatio(ri.eng.key, mapWidth())}x pts · 1st Turn)</option>
+                  <option value="attacker" ${state.playerRole === 'attacker' ? 'selected' : ''}>Attacker (${getAttackerRatio(ri.eng.key, mapWidth(), state.era)}x pts · 1st Turn)</option>
                   <option value="defender" ${state.playerRole === 'defender' ? 'selected' : ''}>Defender (Fortified · Hold Line)</option>
                 ` : `
                   <option value="${s0}" ${state.hotseatAttacker === s0 ? 'selected' : ''}>${pack.factions[s0]?.shortName || s0} Attack / ${pack.factions[s1]?.shortName || s1} Defend</option>
@@ -16079,7 +16085,7 @@ class TacticalShell {
             if (eCap <= 0) {
               const pSpent = Math.max(150, totalCost(pSide));
               targetBudget = riLaunch.asymmetric
-                ? Math.round((pSpent * (eSide === riLaunch.attackerSide ? getAttackerRatio(riLaunch.eng.key, mapWidth()) : (1 / getAttackerRatio(riLaunch.eng.key, mapWidth())))) / 10) * 10
+                ? Math.round((pSpent * (eSide === riLaunch.attackerSide ? getAttackerRatio(riLaunch.eng.key, mapWidth(), state.era) : (1 / getAttackerRatio(riLaunch.eng.key, mapWidth(), state.era)))) / 10) * 10
                 : pSpent;
             }
             const auto = this.buildAutoRoster(pack, eSide, targetBudget, state.era, { enemyEntries: finalRosters[pSide], doctrine: resolveDoctrine(eSide), historical: state.historicalRosters, maxUnits: getSideUnitCap(eSide) });
