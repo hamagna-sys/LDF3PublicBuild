@@ -1615,6 +1615,19 @@ button, select, input {
   background: #231e18; color: #ffe49c; border-color: #100e0b;
   box-shadow: inset 1px 1px 0 #100e0b, inset -1px -1px 0 #8f8064;
 }
+
+/* Controls & Hotkeys (HQ menu) */
+.controls-help summary { cursor: pointer; list-style: none; }
+.controls-help summary::-webkit-details-marker { display: none; }
+.controls-help summary::before { content: '\25B8  '; }
+.controls-help[open] summary::before { content: '\25BE  '; }
+.controls-group { font-family: var(--dispatch); font-size: 10px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: 0.05em; color: #36291a; margin: 8px 0 2px; }
+.controls-table { width: 100%; border-collapse: collapse; font-size: 11px; color: #36291a; }
+.controls-table td { padding: 2px 4px; border-bottom: 1px dotted var(--paper-line); vertical-align: top; }
+.controls-table td:first-child { width: 46%; font-weight: 600; }
+.controls-table kbd { display: inline-block; font-family: var(--dispatch); font-size: 10px; line-height: 1;
+  padding: 2px 4px; border: 1px solid #36291a; border-bottom-width: 2px; border-radius: 2px; background: #efe4cc; }
 </style>
 </head>
 <body>
@@ -1723,6 +1736,65 @@ button, select, input {
         <div class="field-row"><label>True Fog of War</label><input id="opt-fow" type="checkbox" checked></div>
         <div class="field-row"><label>Hide Casualties</label><input id="opt-hide-cas" type="checkbox"></div>
         <div class="field-row"><label>Mute Audio</label><input id="opt-mute" type="checkbox"></div>
+      </div>
+
+      <div class="section">
+        <details id="controls-help" class="controls-help">
+          <summary class="section-title">Controls &amp; Hotkeys</summary>
+          <div class="controls-group">Map</div>
+          <table class="controls-table">
+            <tr><td>Drag (mouse or one finger)</td><td>Pan the map</td></tr>
+            <tr><td>Mouse wheel</td><td>Zoom at the cursor</td></tr>
+            <tr><td>Pinch (two fingers)</td><td>Zoom and pan</td></tr>
+            <tr><td><b>+</b> / <b>&minus;</b> / <b>&#8982;</b></td><td>Zoom in, zoom out, centre the map</td></tr>
+            <tr><td>Tap or drag the minimap</td><td>Jump the view there</td></tr>
+            <tr><td><kbd>Space</kbd> or <kbd>Tab</kbd> (hold)</td><td>Peek at the terrain under the units</td></tr>
+            <tr><td><b>Peek Terrain</b> button</td><td>Peek on or off (stays on)</td></tr>
+          </table>
+          <div class="controls-group">Your turn</div>
+          <table class="controls-table">
+            <tr><td>Tap your unit</td><td>Select it</td></tr>
+            <tr><td>Tap a highlighted hex</td><td>Move there</td></tr>
+            <tr><td>Tap a spotted enemy (unit selected)</td><td>Lock it as the target, then <b>Fire</b> or <b>Close Assault</b></td></tr>
+            <tr><td>Tap a spotted enemy (nothing selected)</td><td>Open its dossier</td></tr>
+            <tr><td>Tap empty ground</td><td>Clear the target, then deselect</td></tr>
+            <tr><td><b>Undo</b></td><td>Take back the last move (not if it spotted an enemy, drew fire or took an objective)</td></tr>
+            <tr><td><b>End Turn</b></td><td>Hand over to the other side</td></tr>
+            <tr><td><b>Replay</b></td><td>Watch the previous turn again</td></tr>
+          </table>
+          <div class="controls-group">Unit card buttons</div>
+          <table class="controls-table">
+            <tr><td><b>Fire</b> / <b>Close Assault</b></td><td>Attack the locked target (1 AP)</td></tr>
+            <tr><td><b>Auto Fire</b> / <b>Hold Fire</b> / <b>AT Only</b></td><td>Standing fire orders for the enemy turn (0 AP)</td></tr>
+            <tr><td><b>Facing</b></td><td>Then tap a hex to turn towards it</td></tr>
+            <tr><td><b>Smoke</b> / <b>Demolish</b></td><td>Then tap the target hex (smoke rounds; buildings, barricades, walls)</td></tr>
+            <tr><td><b>Load</b> / <b>Unload</b></td><td>Then tap the transport or the hex to unload into (1 AP)</td></tr>
+            <tr><td><b>1F</b>, <b>2F</b>&hellip;</td><td>Change floor in a tall building (1 AP)</td></tr>
+            <tr><td>Support buttons</td><td>Then tap the target hex for a barrage or smoke screen</td></tr>
+            <tr><td>Tap empty space</td><td>Cancel a pending action</td></tr>
+          </table>
+          <div class="controls-group">Deployment</div>
+          <table class="controls-table">
+            <tr><td>Tap a unit, then a highlighted hex</td><td>Place it in your deployment zone</td></tr>
+            <tr><td><b>Swap Unit</b>, then tap another unit</td><td>Swap their places</td></tr>
+            <tr><td><b>Facing (0 AP)</b>, then tap a hex</td><td>Set the starting facing</td></tr>
+            <tr><td><b>Next Deploy</b> / <b>Start Battle</b></td><td>Finish deploying</td></tr>
+          </table>
+          <div class="controls-group">Top bar</div>
+          <table class="controls-table">
+            <tr><td><b>&#9776; HQ</b></td><td>This menu: setup, display, saves</td></tr>
+            <tr><td><b>Log</b></td><td>Combat log</td></tr>
+            <tr><td><b>Mini</b> / <b>3x</b> / <b>SFX</b></td><td>Unit style, animation speed, sound (desktop)</td></tr>
+            <tr><td><b>Pause AI</b></td><td>Pause or resume an AI vs AI battle</td></tr>
+            <tr><td><b>Resume</b></td><td>Resume the autosaved battle</td></tr>
+          </table>
+          <div class="controls-group">AI debug overlay (development)</div>
+          <table class="controls-table">
+            <tr><td><kbd>Shift</kbd>+<kbd>G</kbd></td><td>Cycle the overlay layer (plan, defence, fire, threat, approaches, key ground, intel, off)</td></tr>
+            <tr><td><kbd>Shift</kbd>+<kbd>H</kbd></td><td>Switch which side's view is shown</td></tr>
+            <tr><td><kbd>Shift</kbd>+<kbd>N</kbd></td><td>Show or hide the numbers</td></tr>
+          </table>
+        </details>
       </div>
 
       <div class="section">
