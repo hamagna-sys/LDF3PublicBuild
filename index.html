@@ -8211,13 +8211,14 @@ function aiMergeSettings(base, over) {
   return out;
 }
 // A layer may also hold "when": [{ "if": { "minWidth": 20, "minPoints": 350 }, "set": { ... } }]. Each entry whose
-// conditions all hold is applied after the layer, in order. minWidth: map width in hexes; minPoints: the points
-// this side fielded at the start.
+// conditions all hold is applied after the layer, in order. role: attack | defend | meeting; minWidth: map width
+// in hexes; minPoints: the points this side fielded at the start.
 function aiLayerParts(engine, side, layer) {
   if (!layer) return [];
   const parts = [layer];
   for (const w of layer.when || []) {
     const c = w?.if || {};
+    if (c.role != null && aiMission(engine, side) !== c.role) continue;
     if (c.minWidth != null && (engine.map?.width || 0) < c.minWidth) continue;
     if (c.minPoints != null) {
       const pts = engine.startingForcePoints?.[side] || engine.units.reduce((a, u) => a + (u.side === side ? engine.getUnitSpec(u)?.cost || 10 : 0), 0);
