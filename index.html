@@ -12016,6 +12016,58 @@ class Canvas2DRenderer {
       ctx.restore();
     }
 
+    // Leader aura ranges: dashed outline around the aura area (tinted fill when the leader is selected)
+    if (overlays.auras && overlays.auras.length) {
+      const rk = (pt) => `${Math.round(pt.x)},${Math.round(pt.y)}`;
+      for (const aura of overlays.auras) {
+        const flat = [];
+        const edgeCount = new Map();
+        for (const k of aura.keys) {
+          const { c, r } = parseHexKey(k);
+          const cell = getMapCell(map, c, r);
+          if (!cell) continue;
+          const p0 = this.proj.hexToWorld(c, r, 0);
+          const poly0 = this.proj.hexPolygon(p0.x, p0.y);
+          const pos = this.proj.hexToWorld(c, r, cell.elev || 0);
+          const poly = this.proj.hexPolygon(pos.x, pos.y);
+          flat.push({ poly0, poly });
+          for (let i = 0; i < poly0.length; i++) {
+            const a = rk(poly0[i]), b = rk(poly0[(i + 1) % poly0.length]);
+            const ek = a < b ? a + '|' + b : b + '|' + a;
+            edgeCount.set(ek, (edgeCount.get(ek) || 0) + 1);
+          }
+        }
+        ctx.save();
+        if (aura.selected) {
+          ctx.globalAlpha = 0.16;
+          ctx.fillStyle = aura.color;
+          for (const { poly } of flat) {
+            ctx.beginPath();
+            poly.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+        ctx.globalAlpha = aura.selected ? 0.95 : 0.6;
+        ctx.strokeStyle = aura.color;
+        ctx.lineWidth = aura.selected ? 2.4 : 1.6;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        for (const { poly0, poly } of flat) {
+          for (let i = 0; i < poly0.length; i++) {
+            const j = (i + 1) % poly0.length;
+            const a = rk(poly0[i]), b = rk(poly0[j]);
+            if (edgeCount.get(a < b ? a + '|' + b : b + '|' + a) !== 1) continue;
+            ctx.moveTo(poly[i].x, poly[i].y);
+            ctx.lineTo(poly[j].x, poly[j].y);
+          }
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
+
     // Reachable movement hexes
     if (overlays.reachable) {
       for (const k of overlays.reachable.keys()) {
@@ -13379,6 +13431,20 @@ class TacticalShell {
     };
     // Suppress selection/range/reachable overlays while animations play so they never jump ahead of moving units
     if (this.animator.isBusy()) return overlays;
+    // Leader aura ranges: every spotted, steady leader shows the hexes its morale aura reaches
+    overlays.auras = [];
+    if (!this.editorMode && this.engine?.units) {
+      const pack = this.engine.pack;
+      for (const l of this.engine.units) {
+        if (!l.alive || l.loadedInId !== null || l.state !== 'steady' || !this.isUnitSpottedForUI(l)) continue;
+        const ls = this.engine.getUnitSpec(l);
+        if (!ls || !(ls.unitClass === 'ldr' || ls.traits?.includes('leaderAura'))) continue;
+        const range = ls.auraRange || (ls.traits?.includes('command2') ? 2 : 1);
+        const keys = new Set();
+        for (const cell of this.engine.map.cells) if (hexDistance(l, cell) <= range) keys.add(hexKey(cell.c, cell.r));
+        overlays.auras.push({ keys, color: pack.factions?.[l.side]?.palette?.light || '#fde68a', selected: l.id === this.selectedUnitId });
+      }
+    }
     const u = this.selectedUnitId != null ? this.engine.getUnit(this.selectedUnitId) : null;
     if (u && u.alive && u.loadedInId === null && !this.editorMode && this.isUnitSpottedForUI(u)) {
       // Show firing range & arc whenever ANY unit is selected (friendly or inspected enemy)
