@@ -8184,6 +8184,7 @@ const AI_PLAN = {
   reserveShare: 0.2,
   attackReserve: false,     // attackers in Assault / Last Stand hold a reserve too (tested: costs wins)
   fireFirstAttack: 15,      // attackers take a shot at least this good (hit or pin %) before moving
+  gunsForward: true,     // attacking guns with no view of the target area deploy forward and close in until they have one
   attackFireClasses: ['mg', 'mrt', 'gun'],   // attackers: these stay back as the fire base; the rest advance (Last Stand: pack/ai.json)
   maxTargets: 9,            // most objectives attacked at once (main effort + supporting attacks)
   maxTargetsAssault: 1,     // Assault: one objective at a time (Last Stand needs them all, so it attacks them together)        // share of manoeuvre units held back (forces of 5+ manoeuvre units)
@@ -8490,21 +8491,36 @@ function aiMakePlan(engine, side, reason = 'initial') {
       fb.unitIds = fireUnits.map(u => u.id);
       const target = main.route ? main.route.slice(-4) : [];
       const taken = new Set();
+      // at deployment the guns can be placed anywhere in the zone, not just near where they start
+      const zoneSet = reason === 'deployment' ? new Set(aiDeployZone(engine, side)) : null;
+      const goal = main.objective != null ? objectives[main.objective] : null;
       for (const u of fireUnits.slice().sort((a, b) => a.id - b.id)) {
         const spec = engine.getUnitSpec(u);
         const range = spec?.range || 6;
         const indirect = spec?.unitClass === 'mrt';
+        const isGun = spec?.unitClass === 'gun';
         let best = null;
         for (let i = 0; i < ground.passable.length; i++) {
           if (!ground.passable[i] || taken.has(i)) continue;
           const p = aiAt(engine, i);
-          if ((spec?.unitClass === 'gun') && hexDistance(p, u) > 4) continue; // guns move slowly: stay close
+          if (isGun && (zoneSet ? !zoneSet.has(i) : hexDistance(p, u) > 4)) continue; // guns move slowly: stay close
           let sees = 0;
           for (const q of target) if (hexDistance(p, q) <= range && hexDistance(p, q) >= 2 && (indirect || hasLOS(engine.map, p, q, 0, 0, engine.pack))) sees++;
           if (!sees) continue;
           const exp = main.objective != null ? (ground.exposure[main.objective]?.[i] || 0) : 0;
           const sc = sees * 1.0 + ground.defense[i] * 2 + ground.fire[i] * 0.5 - exp * (indirect ? 3 : 1.5) - hexDistance(p, u) * 0.35;
           if (!best || sc > best.sc) best = { i, sc };
+        }
+        // a gun that can't see the target area from anywhere it can reach: post it as far forward as it can go
+        // (toward the main objective, preferring cover), so it walks into range instead of idling at the back
+        if (!best && isGun && goal && P.gunsForward) {
+          for (let i = 0; i < ground.passable.length; i++) {
+            if (!ground.passable[i] || taken.has(i)) continue;
+            const p = aiAt(engine, i);
+            if (zoneSet ? !zoneSet.has(i) : hexDistance(p, u) > 4) continue;
+            const sc = -hexDistance(p, goal) + ground.defense[i] * 1.5;
+            if (!best || sc > best.sc) best = { i, sc };
+          }
         }
         if (best) { taken.add(best.i); posts[u.id] = aiAt(engine, best.i); }
       }
@@ -8743,6 +8759,13 @@ function aiPlanTurn(engine, profile) {
     if (settled && (atPost || !post)) aiFire(engine, unit, spec, events, P.minShotChance);
     else if (task === 'firebase' || holding) stay = aiFire(engine, unit, spec, events, 30); // a good target now beats walking
     // a fire base with nothing to shoot at displaces forward: a new post that sees the known enemy or the ground ahead of the main effort
+    const gunFwd = task === 'firebase' && plan.mission !== 'defend' && P.gunsForward && spec.unitClass === 'gun';
+    if (gunFwd && post && !atPost) {
+      // a gun walking to its post: re-pick only if it can't get there or made no progress last turn
+      const st = (plan.gunWalk ??= {})[unit.id] ??= { c: -1, r: -1, still: 0 };
+      st.still = (st.c === unit.c && st.r === unit.r) ? st.still + 1 : 0; st.c = unit.c; st.r = unit.r;
+      if (st.still >= 1 || !aiWalkSteps(engine, spec, unit).has(aiIdx(engine, post))) { delete plan.posts[unit.id]; post = null; st.still = 0; }
+    }
     if (task === 'firebase' && plan.mission !== 'defend' && !unit.fired && unit.ap >= 1 && (atPost || !post)) {
       const np = aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat);
       if (np) { plan.posts[unit.id] = np; post = np; }
@@ -8762,6 +8785,7 @@ function aiPlanTurn(engine, profile) {
     // c. move
     if (unit.alive && unit.ap >= 1 && !unit.moved && !(settled && atPost) && !stay) {
       const reach = engine.computeReachable(unit);
+      const gunWalk = post && plan.mission !== 'defend' && task === 'firebase' && P.gunsForward && spec.unitClass === 'gun' ? aiWalkSteps(engine, spec, post) : null;
       const seenNow = attacking && W.shot ? known.seen.filter(e => e.alive && e.loadedInId === null) : [];
       const risk = riskOf(unit, spec);
       const score = (p, stay) => {
@@ -8784,8 +8808,11 @@ function aiPlanTurn(engine, profile) {
           }
           sc -= adjSteady * 4;
         } else if (post) {
-          const d = hexDistance(p, post);
-          sc -= d * W.post;
+          let d = hexDistance(p, post), wPost = W.post;
+          // a slow gun walking up to a forward post: count the steps it can actually take (guns can't cross
+          // rough ground), and getting there matters more than the cover on the way
+          if (gunWalk) { d = gunWalk.get(aiIdx(engine, p)) ?? d + 6; wPost *= 2.5; }
+          sc -= d * wPost;
           if (d === 0) sc += W.atPost;
         } else if (task === 'counter' && g?.objective != null) {
           const obj = objectives[g.objective];
@@ -9091,6 +9118,27 @@ function aiHolderShift(engine, unit, spec, obj, ground, threat) {
   return best ? best.p : null;
 }
 
+// Steps (one-turn moves for a unit with this spec) from every hex to `goal`, over ground the unit can enter in a
+// single move; hexes it can't get to from there are missing. Ignores other units.
+function aiWalkSteps(engine, spec, goal) {
+  const W = engine.map.width, H = engine.map.height, out = new Map();
+  const start = goal.r * W + goal.c;
+  out.set(start, 0);
+  const queue = [goal];
+  while (queue.length) {
+    const cur = queue.shift(), d = out.get(cur.r * W + cur.c);
+    for (const n of hexNeighbors(cur.c, cur.r, W, H)) {
+      const i = n.r * W + n.c;
+      if (out.has(i)) continue;
+      const step = stepMoveCost(engine.getCell(n.c, n.r), engine.getCell(cur.c, cur.r), spec, engine.pack);
+      if (!Number.isFinite(step) || step > (spec.move || 1) + 1e-6) continue;
+      out.set(i, d + 1);
+      queue.push(n);
+    }
+  }
+  return out;
+}
+
 // A new fire-base post: a hex within a turn or two that sees known enemies (seen first, then remembered/guessed), or,
 // with nothing known, the next stretch of the main effort's route ahead of its lead units.
 function aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat) {
@@ -9099,6 +9147,13 @@ function aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat) {
   const maxMove = spec.unitClass === 'gun' ? 2 : Math.max(2, (spec.move || 4));
   let targets = known.seen.filter(e => e.alive).map(e => ({ c: e.c, r: e.r, w: 1 }));
   if (!targets.length) targets = (known.memory || []).concat(known.guesses || []).map(e => ({ c: e.c, r: e.r, w: 0.6 }));
+  const P = aiSettings(engine, unit.side);
+  const gunFwd = P.gunsForward && spec.unitClass === 'gun';
+  if (gunFwd && !known.seen.length) {
+    // an attacking gun with no enemy in sight looks at the main objective's area, not the infantry's next steps
+    const main = plan.groups.find(g => g.task === 'main');
+    if (main?.route) targets = main.route.slice(-4).map(p => ({ c: p.c, r: p.r, w: 0.5 }));
+  }
   if (!targets.length) {
     const main = plan.groups.find(g => g.task === 'main');
     if (main?.route) {
@@ -9111,19 +9166,26 @@ function aiFirebaseRepost(engine, plan, unit, spec, known, ground, threat) {
   const sees = (p) => { let s = 0; for (const t of targets) { const d = hexDistance(p, t); if (d <= range && d >= 1 && (indirect || hasLOS(engine.map, p, t, 0, 0, engine.pack))) s += t.w; } return s; };
   const here = sees(unit);
   if (here > 0 && known.seen.length) return null; // it sees the enemy, just no shot worth taking yet
+  const goTo = gunFwd && targets.length ? targets.reduce((m, t) => (hexDistance(t, unit) < hexDistance(m, unit) ? t : m), targets[0]) : null;
   const taken = new Set(Object.entries(plan.posts).filter(([id]) => +id !== unit.id).map(([, p]) => p.c + ',' + p.r));
   let best = null;
+  const walk = gunFwd ? aiWalkSteps(engine, spec, unit) : null;   // guns: only hexes they can walk to
   for (let i = 0; i < ground.passable.length; i++) {
     if (!ground.passable[i]) continue;
     const p = aiAt(engine, i);
-    const d = hexDistance(p, unit);
+    const d = walk ? (walk.get(i) ?? 99) : hexDistance(p, unit);
     if (d > maxMove * 2 || taken.has(p.c + ',' + p.r)) continue;
-    if (engine.units.some(o => o.alive && o.id !== unit.id && o.loadedInId === null && o.c === p.c && o.r === p.r && o.side !== unit.side)) continue;
+    if (engine.units.some(o => o.alive && o.id !== unit.id && o.loadedInId === null && o.c === p.c && o.r === p.r && (o.side !== unit.side || walk))) continue;
     const s = sees(p);
-    if (!s) continue;
-    const sc = s * 1.2 + ground.defense[i] * 2 - threat[i] * (indirect ? 2.5 : 1.2) - d * 0.3;
+    if (!s) {
+      // a gun with nothing in view anywhere near: close in on the targets (scored below any hex with a view)
+      if (goTo && !here) { const sc = -1000 - hexDistance(p, goTo) * 2 + ground.defense[i] - threat[i] * 1.2; if (!best || sc > best.sc) best = { p, sc }; }
+      continue;
+    }
+    const sc = s * 1.2 + ground.defense[i] * 2 - threat[i] * (indirect ? 2.5 : 1.2) - d * 0.3 - (goTo ? hexDistance(p, goTo) * 0.8 : 0);
     if (!best || sc > best.sc) best = { p, sc };
   }
+  if (best && goTo && best.sc < -500 && hexDistance(best.p, goTo) >= hexDistance(unit, goTo)) return null; // no closer hex
   return best ? { c: best.p.c, r: best.p.r } : null;
 }
 
