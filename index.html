@@ -1628,6 +1628,30 @@ button, select, input {
 .controls-table td:first-child { width: 46%; font-weight: 600; }
 .controls-table kbd { display: inline-block; font-family: var(--dispatch); font-size: 10px; line-height: 1;
   padding: 2px 4px; border: 1px solid #36291a; border-bottom-width: 2px; border-radius: 2px; background: #efe4cc; }
+
+/* ================================================================
+   MOBILE CLUTTER PASS (Dec 2026)
+   ================================================================ */
+/* Landscape phones count as phones: display toggles live in the HQ menu, so End Turn always fits */
+@media (max-height: 500px) and (max-width: 960px) {
+  .tb-desktop-only, #hx-replay { display: none !important; }
+  #topbar .btn { padding: 3px 7px; font-size: 10.5px; }
+}
+/* Touch screens zoom by pinching: keep only the Centre button */
+@media (pointer: coarse) {
+  #hx-zoom-in, #hx-zoom-out { display: none !important; }
+}
+/* Portrait phones: Peek Terrain sits beside the collapsed minimap instead of under it; Centre moves up */
+@media (max-width: 720px) {
+  #minimap-wrap.collapsed ~ #hx-peek { top: calc(8px + var(--bnr)); right: 104px; left: auto; }
+  #minimap-wrap.collapsed ~ #zoom-controls { top: calc(48px + var(--bnr)); }
+  /* unit card: one scrolling line of trait chips, smaller portrait */
+  .dock-unit-card .trait-pills { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+  .dock-unit-card .trait-pills::-webkit-scrollbar { display: none; }
+  .dock-unit-card .trait-pill { flex-shrink: 0; font-size: 9px; padding: 1px 4px; }
+  .dock-unit-card .portrait-box { width: 64px; height: 86px; }
+  .dock-unit-card .dock-card-body { max-width: calc(100vw - 86px); }
+}
 </style>
 </head>
 <body>
@@ -1677,7 +1701,9 @@ button, select, input {
     </div>
     <div class="drawer-body">
       <div class="section">
-        <div class="section-title">Battle Setup</div>
+        <div class="section-title">Battle</div>
+        <!-- Kept for state only (the setup screen owns these choices); hidden to declutter the menu (Dec 2026) -->
+        <div class="menu-legacy-setup" hidden>
         <div class="field-row"><label>Game Mode</label>
           <select id="opt-mode">
             <option value="blue_ai">Side 1 (Human) vs AI</option>
@@ -1707,8 +1733,9 @@ button, select, input {
           </select>
         </div>
         <div class="field-row"><label>Seed</label><div style="display:flex;align-items:center;gap:5px"><input id="opt-seed" type="number" value="42" style="min-width:74px;width:82px"><button id="btn-rand-seed" class="btn btn-sm" type="button" title="Roll a random map seed">Random</button></div></div>
+        </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="btn-new-battle" class="btn btn-primary" style="flex:1">New Battle</button>
+          <button id="btn-new-battle" class="btn btn-primary" style="flex:1" title="Open Battle Setup">New Battle</button>
           <button id="btn-reset-battle" class="btn" style="flex:1" title="Restart current battle from Turn 1 with same forces & map">Reset Battle</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -13056,6 +13083,25 @@ class TacticalShell {
     return { viewSide, visibleHexKeys: vis.visibleHexKeys, spottedUnitIds: vis.spottedUnitIds };
   }
 
+  // After the opening camera is set, nudge it so the player's whole force is on screen (phones cut the
+  // edge column off otherwise). Keeps the zoom; only pans, and only as far as needed.
+  frameOwnForces() {
+    const e = this.engine, r = this.renderer;
+    if (!e || !r?.camera) return;
+    const side = this.gameMode === 'blue_ai' ? e.sides[0] : this.gameMode === 'red_ai' ? e.sides[1] : e.activeSide;
+    const own = e.units.filter(u => u.alive && u.loadedInId === null && u.side === side);
+    if (!own.length) return;
+    const rect = r.canvas.getBoundingClientRect();
+    const z = r.camera.zoom, halfW = rect.width / 2 / z, halfH = rect.height / 2 / z;
+    const pad = (r.proj.R || 34) * 1.4;
+    const pts = own.map(u => r.proj.hexToWorld(u.c, u.r, e.getCell(u.c, u.r)?.elev || 0));
+    const minX = Math.min(...pts.map(p => p.x)) - pad, maxX = Math.max(...pts.map(p => p.x)) + pad;
+    const minY = Math.min(...pts.map(p => p.y)) - pad, maxY = Math.max(...pts.map(p => p.y)) + pad;
+    const fitAxis = (cam, lo, hi, half) => (hi - lo > half * 2) ? (lo + hi) / 2 : Math.min(Math.max(cam, hi - half), lo + half);
+    r.camera.x = fitAxis(r.camera.x, minX, maxX, halfW);
+    if (maxY - minY <= halfH * 2) r.camera.y = fitAxis(r.camera.y, minY, maxY, halfH);
+  }
+
   getDeployingSide() {
     if (!this.deployPhase || !this.deployPhase.sides || this.deployPhase.idx >= this.deployPhase.sides.length) return null;
     return this.deployPhase.sides[this.deployPhase.idx];
@@ -13195,6 +13241,7 @@ class TacticalShell {
     this.startTurnRecording();
     this.renderer.invalidateTerrainCache();
     this.renderer.centerOnMap(this.engine.map);
+    this.frameOwnForces();
     this.appendLog(`Battle started — Turn ${this.engine.turn} (${this.getFactionName(this.engine.activeSide)})`, 'turn');
     if (this.battleForceTypes) {
       for (const [fs, label] of Object.entries(this.battleForceTypes)) this.appendLog(`${this.getFactionName(fs)} force: ${label}`, 'turn');
@@ -15155,6 +15202,10 @@ class TacticalShell {
       const tabChanges = countAdvancedChanges();
       // Foldable "more settings" group inside a setup tab; open/closed is remembered per tab
       // (default: closed on phones, open on larger screens)
+      // Map preview: open by default, except collapsed on portrait phones until the player opens it
+      const isPreviewOpen = () => this.prefs.fpPreviewOpen != null ? this.prefs.fpPreviewOpen !== false
+        : !(window.matchMedia && window.matchMedia('(max-width: 720px)').matches);
+      const previewOpen = isPreviewOpen();
       const fold = (key, title, summary, inner) => {
         const open = this.prefs.fpFolds?.[key] ?? !window.matchMedia(FP_PHONE_QUERY).matches;
         return `<div class="fp-fold ${open ? '' : 'collapsed'}" data-fold="${key}">
@@ -15457,9 +15508,9 @@ class TacticalShell {
               `)}
             </div>
           </div>
-          <div class="fp-setup-card fp-preview-card ${this.prefs.fpPreviewOpen === false ? 'collapsed' : ''} ${this.prefs.fpKeyOpen ? 'key-open' : ''}">
-            <button type="button" class="fp-preview-toggle" aria-expanded="${this.prefs.fpPreviewOpen !== false}">
-              <span class="fp-pt-arrow">${this.prefs.fpPreviewOpen === false ? '&#9656;' : '&#9662;'}</span>
+          <div class="fp-setup-card fp-preview-card ${!previewOpen ? 'collapsed' : ''} ${this.prefs.fpKeyOpen ? 'key-open' : ''}">
+            <button type="button" class="fp-preview-toggle" aria-expanded="${previewOpen}">
+              <span class="fp-pt-arrow">${!previewOpen ? '&#9656;' : '&#9662;'}</span>
               <span class="fp-pt-label">Map Preview</span>
               <span class="fp-pt-sum">${archName} &middot; ${state.size} &middot; #${state.seed}</span>
             </button>
@@ -15748,7 +15799,7 @@ class TacticalShell {
       const keyToggle = body.querySelector('.fp-key-toggle');
       if (keyToggle) keyToggle.onclick = () => { this.prefs.fpKeyOpen = !this.prefs.fpKeyOpen; this.savePrefs(); render(); };
       const prevToggle = body.querySelector('.fp-preview-toggle');
-      if (prevToggle) prevToggle.onclick = () => { this.prefs.fpPreviewOpen = this.prefs.fpPreviewOpen === false; this.savePrefs(); render(); };
+      if (prevToggle) prevToggle.onclick = () => { this.prefs.fpPreviewOpen = !isPreviewOpen(); this.savePrefs(); render(); };
       const elevNumChk = body.querySelector('#fp-show-elev-nums');
       if (elevNumChk) elevNumChk.onchange = (e) => { state.showPreviewElevNums = e.target.checked; render(); };
       body.querySelector('#fp-size').onchange = (e) => { state.size = e.target.value; render(); };
@@ -16570,7 +16621,7 @@ class TacticalShell {
     // Menu actions
     document.getElementById('btn-new-battle').onclick = () => {
       document.getElementById('menu-drawer').classList.remove('open');
-      this.startNewBattle({});
+      this.openForcePurchaseModal({ initialStep: 1, fromTitle: false });
     };
     document.getElementById('btn-reset-battle').onclick = () => {
       this.resetBattle();
