@@ -1646,6 +1646,7 @@ button, select, input {
       <button id="hx-style" class="btn btn-sm tb-desktop-only" title="Toggle Miniatures / 3D Counters">Mini</button>
       <button id="hx-speed" class="btn btn-sm tb-desktop-only" title="Animation Speed (1x–4x)">3x</button>
       <button id="hx-mute" class="btn btn-sm tb-desktop-only" title="Mute Audio">SFX</button>
+      <button id="hx-aura" class="btn btn-sm tb-desktop-only" title="Show / hide leader aura ranges">Aura</button>
       <button id="hx-log-btn" class="btn btn-sm" title="Combat Log">Log</button>
       <button id="hx-end-turn" class="btn btn-primary">End Turn</button>
     </div>
@@ -1736,6 +1737,7 @@ button, select, input {
         <div class="field-row"><label>True Fog of War</label><input id="opt-fow" type="checkbox" checked></div>
         <div class="field-row"><label>Hide Casualties</label><input id="opt-hide-cas" type="checkbox"></div>
         <div class="field-row"><label>Mute Audio</label><input id="opt-mute" type="checkbox"></div>
+        <div class="field-row"><label>Show Leader Auras</label><input id="opt-aura" type="checkbox" checked></div>
       </div>
 
       <div class="section">
@@ -1784,7 +1786,7 @@ button, select, input {
           <table class="controls-table">
             <tr><td><b>&#9776; HQ</b></td><td>This menu: setup, display, saves</td></tr>
             <tr><td><b>Log</b></td><td>Combat log</td></tr>
-            <tr><td><b>Mini</b> / <b>3x</b> / <b>SFX</b></td><td>Unit style, animation speed, sound (desktop)</td></tr>
+            <tr><td><b>Mini</b> / <b>3x</b> / <b>SFX</b> / <b>Aura</b></td><td>Unit style, animation speed, sound, leader aura outlines (desktop; also in the HQ menu options)</td></tr>
             <tr><td><b>Pause AI</b></td><td>Pause or resume an AI vs AI battle</td></tr>
             <tr><td><b>Resume</b></td><td>Resume the autosaved battle</td></tr>
           </table>
@@ -13433,7 +13435,7 @@ class TacticalShell {
     if (this.animator.isBusy()) return overlays;
     // Leader aura ranges: every spotted, steady leader shows the hexes its morale aura reaches
     overlays.auras = [];
-    if (!this.editorMode && this.engine?.units) {
+    if (!this.editorMode && !this.prefs?.hideAuras && this.engine?.units) {
       const pack = this.engine.pack;
       for (const l of this.engine.units) {
         if (!l.alive || l.loadedInId !== null || l.state !== 'steady' || !this.isUnitSpottedForUI(l)) continue;
@@ -13977,6 +13979,8 @@ class TacticalShell {
     document.getElementById('hx-style').textContent = this.renderer.unitStyle === 'counters' ? '3D' : 'Mini';
     document.getElementById('hx-speed').textContent = `${this.animator.speed}x`;
     document.getElementById('hx-mute').textContent = this.sound.muted ? 'Muted' : 'SFX';
+    const auraBtn = document.getElementById('hx-aura');
+    if (auraBtn) { auraBtn.textContent = this.prefs.hideAuras ? 'Aura Off' : 'Aura'; }
 
     if (this.editorMode) this.renderEditorDock();
     else this.renderUnitDock();
@@ -16535,6 +16539,17 @@ class TacticalShell {
     document.getElementById('hx-mute').onclick = () => setMute(!this.sound.muted);
     document.getElementById('opt-mute').checked = this.sound.muted;
     document.getElementById('opt-mute').onchange = (e) => setMute(e.target.checked);
+
+    const setAuras = (show) => {
+      this.prefs.hideAuras = !show;
+      this.savePrefs();
+      const cb = document.getElementById('opt-aura');
+      if (cb) cb.checked = show;
+      this.refreshUI();
+    };
+    document.getElementById('hx-aura').onclick = () => setAuras(Boolean(this.prefs.hideAuras));
+    document.getElementById('opt-aura').checked = !this.prefs.hideAuras;
+    document.getElementById('opt-aura').onchange = (e) => setAuras(e.target.checked);
 
     document.getElementById('opt-fow').checked = this.trueFOW;
     document.getElementById('opt-fow').onchange = (e) => {
