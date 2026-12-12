@@ -15376,6 +15376,7 @@ class TacticalShell {
             <div class="fp-tab-panel" data-panel="map" ${state.setupTab === 'map' ? '' : 'hidden'}>
               ${state.mapMode === 'naturalistic' ? `
               ${curRegion ? `<div class="fp-adv-note">Region: <b>${curRegion.name}</b>. Settings start from the region; any change is yours. <button id="fp-region-reset" class="btn btn-sm" type="button" ${tabChanges.map ? '' : 'hidden'}>Reset to region</button></div>` : ''}
+              ${fold('terrain', 'Terrain Options', `${({ auto: 'Auto', flat: 'Flat', low: 'Gentle', med: 'Rolling', high: 'Highland', rugged: 'Mountain' })[state.naturalOpts.hills] || state.naturalOpts.hills} · Hills ${state.naturalOpts.hillCount ?? 'auto'} · Woods ${state.naturalOpts.woods}`, `
               <div class="fp-nat-grid">
                 <div class="fp-nat-knob">
                   <label for="fp-nat-hills">Elevation</label>
@@ -15388,6 +15389,21 @@ class TacticalShell {
                       ['high', 'Highland (0–3)'],
                       ['rugged', 'Mountain (0–4)']
                     ].map(([v, l]) => `<option value="${v}" ${state.naturalOpts.hills === v ? 'selected' : ''}>${l}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="fp-nat-knob">
+                  <label for="fp-nat-hill-count">Hills</label>
+                  <select id="fp-nat-hill-count" ${state.naturalOpts.hills === 'flat' ? 'disabled' : ''}>
+                    ${state.naturalOpts.hills === 'flat' ? `
+                      <option value="0" selected>0 (Flat)</option>
+                    ` : [
+                      ['auto', 'Auto'],
+                      ['1', '1 Hill'],
+                      ['2', '2 Hills'],
+                      ['3', '3 Hills'],
+                      ['4', '4 Hills'],
+                      ['5', '5 Hills']
+                    ].map(([v, l]) => `<option value="${v}" ${String(state.naturalOpts.hillCount) === v ? 'selected' : ''}>${l}</option>`).join('')}
                   </select>
                 </div>
                 <div class="fp-nat-knob">
@@ -15422,25 +15438,8 @@ class TacticalShell {
                     <button id="fp-nat-roads-on" class="fp-mode-btn ${state.naturalOpts.roads !== 'none' ? 'active' : ''}" type="button" style="flex:1">Yes</button>
                   </div>
                 </div>
-              </div>` : `<div class="fp-adv-note"><b>${curArch?.name || 'This battlefield'}</b> is a designed situation: its layout is set by the design. Change the seed for a new variation, or choose Naturalistic on the Battle tab to shape the land yourself.</div>`}
-              ${state.mapMode === 'naturalistic' ? fold('map', 'Hills & Seed', `Hills ${state.naturalOpts.hillCount ?? 'auto'} · #${state.seed}`, `
-              <div class="fp-nat-grid">
-                <div class="fp-nat-knob">
-                  <label for="fp-nat-hill-count">Hills</label>
-                  <select id="fp-nat-hill-count" ${state.naturalOpts.hills === 'flat' ? 'disabled' : ''}>
-                    ${state.naturalOpts.hills === 'flat' ? `
-                      <option value="0" selected>0 (Flat)</option>
-                    ` : [
-                      ['auto', 'Auto'],
-                      ['1', '1 Hill'],
-                      ['2', '2 Hills'],
-                      ['3', '3 Hills'],
-                      ['4', '4 Hills'],
-                      ['5', '5 Hills']
-                    ].map(([v, l]) => `<option value="${v}" ${String(state.naturalOpts.hillCount) === v ? 'selected' : ''}>${l}</option>`).join('')}
-                  </select>
-                </div>
               </div>
+              `)}` : `<div class="fp-adv-note"><b>${curArch?.name || 'This battlefield'}</b> is a designed situation: its layout is set by the design. Change the seed for a new variation, or choose Naturalistic on the Battle tab to shape the land yourself.</div>`}
               <div class="field-row">
               <label for="fp-seed">Map Seed</label>
               <div style="display:flex;gap:6px;align-items:center;flex:0 1 220px;">
@@ -15448,15 +15447,6 @@ class TacticalShell {
                 <button id="fp-rand-seed" class="btn btn-sm" type="button">Random</button>
               </div>
             </div>
-              `) : `
-              <div class="field-row">
-              <label for="fp-seed">Map Seed</label>
-              <div style="display:flex;gap:6px;align-items:center;flex:0 1 220px;">
-                <input id="fp-seed" type="number" value="${state.seed}" style="min-width:90px;flex:1">
-                <button id="fp-rand-seed" class="btn btn-sm" type="button">Random</button>
-              </div>
-            </div>
-              `}
             
             </div>
             <div class="fp-tab-panel" data-panel="rules" ${state.setupTab === 'rules' ? '' : 'hidden'}>
