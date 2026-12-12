@@ -15424,6 +15424,10 @@ class TacticalShell {
                     ${[['auto','Auto'],['none','None'],['low','Low'],['med','Med'],['high','High']].map(([v, l]) => `<option value="${v}" ${(state.naturalOpts.trenches || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}
                   </select>
                 </div>
+              </div>
+              `)}
+              ${fold('routes', 'River & Roads', `River ${state.naturalOpts.water !== 'none' ? 'Yes' : 'No'} · Roads ${state.naturalOpts.roads !== 'none' ? 'Yes' : 'No'}`, `
+              <div class="fp-nat-grid">
                 <div class="fp-nat-knob">
                   <label>River</label>
                   <div class="fp-mode-toggle" id="fp-nat-water-toggle" style="width:100%">
