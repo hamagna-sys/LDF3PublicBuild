@@ -3395,7 +3395,7 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   }
 
   // 4. Natural Roadside Hamlets, Masias & Dry-Stone Walls
-  const hamletCount = Math.min(5, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.65 * areaK + rng.next()));
+  const hamletCount = villLvl === 'none' ? 0 : Math.min(5, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.65 * areaK + rng.next()));
   const hamletAnchors = [];
   const roadCandidates = [];
   for (let r = 2; r < height - 2; r++) {
@@ -3471,7 +3471,7 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   }
 
   // 4b. Isolated masias (farmsteads): a farmhouse with a yard wall, away from the hamlets
-  const masiaCount = Math.min(6, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.5 * areaK + rng.next()));
+  const masiaCount = villLvl === 'none' ? 0 : Math.min(6, villLvl === 'high' ? Math.round(2 * areaK) : villLvl === 'med' ? Math.round(areaK) : Math.floor(0.5 * areaK + rng.next()));
   const masias = [];
   for (let tries = 0; tries < 120 * Math.max(1, masiaCount) && masias.length < masiaCount; tries++) {
     const c = rng.int(3, width - 4), r = rng.int(1, height - 2);
@@ -15425,7 +15425,7 @@ class TacticalShell {
                 <div class="fp-nat-knob">
                   <label for="fp-nat-vill">Urbanization</label>
                   <select id="fp-nat-vill">
-                    ${['auto','low','med','high'].map(v => `<option value="${v}" ${state.naturalOpts.villages === v ? 'selected' : ''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join('')}
+                    ${['auto','none','low','med','high'].map(v => `<option value="${v}" ${state.naturalOpts.villages === v ? 'selected' : ''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join('')}
                   </select>
                 </div>
                 <div class="fp-nat-knob">
