@@ -7134,6 +7134,7 @@ class GameEngine {
   // Disciplined for rallying: not Raw and Morale 7+. Weapon crews and vehicles all qualify (Morale 7+).
   isRallyDisciplined(spec) {
     if (!spec) return false;
+    if (typeof spec.disciplined === 'boolean') return spec.disciplined; // per-unit override (pack data)
     return !(spec.traits && spec.traits.includes('raw')) && (spec.morale || 7) >= 7;
   }
 
