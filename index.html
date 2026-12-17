@@ -1798,6 +1798,7 @@ button, select, input {
             <tr><td><b>Auto Fire</b> / <b>Hold Fire</b> / <b>AT Only</b></td><td>Standing fire orders for the enemy turn (0 AP)</td></tr>
             <tr><td><b>Facing</b></td><td>Then tap a hex to turn towards it</td></tr>
             <tr><td><b>Demolish</b></td><td>Then tap the target hex (buildings, barricades, walls)</td></tr>
+            <tr><td><b>Rally</b> (leaders)</td><td>Then tap a Pinned or Broken friendly unit in the leader's aura and line of sight</td></tr>
             <tr><td><b>Load</b> / <b>Unload</b></td><td>Then tap the transport or the hex to unload into (1 AP)</td></tr>
             <tr><td><b>1F</b>, <b>2F</b>&hellip;</td><td>Change floor in a tall building (1 AP)</td></tr>
             <tr><td>Support buttons</td><td>Then tap the target hex for a barrage</td></tr>
@@ -5700,6 +5701,45 @@ class GameEngine {
     return this.getLeaderAuraBonus(unit) > 0;
   }
 
+  // ---- Officer Rally action (1 AP) ----
+  // A steady leader rallies one friendly Pinned or Broken unit inside its aura and in LOS:
+  // 2d6 <= target Morale + the leader's aura bonus (+1 Zealous) moves it one step up. Once per unit per turn.
+  canRally(leaderId, targetId) {
+    const ldr = typeof leaderId === 'object' ? leaderId : this.getUnit(leaderId);
+    const tgt = typeof targetId === 'object' ? targetId : this.getUnit(targetId);
+    if (!ldr || !tgt || ldr.id === tgt.id) return false;
+    if (!ldr.alive || ldr.loadedInId !== null || ldr.side !== this.activeSide) return false;
+    if (ldr.state !== 'steady' || ldr.ap < 1) return false;
+    const ls = this.getUnitSpec(ldr);
+    if (!ls || !(ls.unitClass === 'ldr' || ls.traits?.includes('leaderAura'))) return false;
+    if (!tgt.alive || tgt.loadedInId !== null || tgt.side !== ldr.side) return false;
+    if (tgt.state === 'steady' || tgt.rallyTried) return false;
+    const range = ls.auraRange || (ls.traits?.includes('command2') ? 2 : 1);
+    const dist = hexDistance(ldr, tgt);
+    if (dist > range) return false;
+    if (dist > 1 && !hasLOS(this.map, ldr, tgt, ldr.floor || 0, tgt.floor || 0, this.pack)) return false;
+    return true;
+  }
+
+  rallyUnit(leaderId, targetId) {
+    if (!this.canRally(leaderId, targetId)) return [];
+    const ldr = this.getUnit(leaderId);
+    const tgt = this.getUnit(targetId);
+    const ls = this.getUnitSpec(ldr);
+    const ts = this.getUnitSpec(tgt);
+    const aura = ls.auraBonus || (ls.traits?.includes('commissar') ? 2 : 1);
+    const zealous = Boolean(ts?.traits?.includes('zealous'));
+    const target = (ts?.morale || 7) + aura + (zealous ? 1 : 0);
+    ldr.ap -= 1;
+    tgt.rallyTried = true;
+    const roll = this.rng.roll2d6();
+    const fromState = tgt.state;
+    const passed = roll.total <= target;
+    if (passed) tgt.state = fromState === 'broken' ? 'pinned' : 'steady';
+    return [{ type: 'rally', unitId: tgt.id, byLeaderId: ldr.id, roll: roll.total, target, aura,
+      fromState, toState: tgt.state, failed: !passed }];
+  }
+
   addDecal(cell, kind, extra = {}) {
     if (!cell) return null;
     if (!Array.isArray(cell.decals)) cell.decals = [];
@@ -7112,7 +7152,7 @@ class GameEngine {
   // Broken unit that did not rally: gun crews abandon the gun; others run their full move along the
   // cheapest route to their edge (enemy units block, friends can be passed but not stopped on) and leave
   // the battle on reaching it. No route at all: the unit surrenders. Lost units count toward breakpoint.
-  routUnit(u, noRallyChance = false) {
+  routUnit(u) {
     const events = [];
     const spec = this.getUnitSpec(u);
     const leave = (outcome) => {
@@ -7124,7 +7164,7 @@ class GameEngine {
         const pax = this.getUnit(u.passengerId);
         if (pax && pax.alive) { pax.alive = false; pax.routed = outcome; passengerId = pax.id; }
       }
-      events.push({ type: 'routed', unitId: u.id, side: u.side, outcome, hex, passengerId, noRallyChance });
+      events.push({ type: 'routed', unitId: u.id, side: u.side, outcome, hex, passengerId });
     };
     if (!spec) return events;
     if (spec.unitClass === 'gun') { leave('abandoned'); return events; }
@@ -7199,6 +7239,19 @@ class GameEngine {
     if (typeof aiUpdateIntel === 'function') for (const sd of this.sides) aiUpdateIntel(this, sd);
 
     const prevSide = this.activeSide;
+    // Units that began this turn Broken and are still Broken (no rally) rout now, before play passes on.
+    if (this.rules.routing !== false) {
+      for (const u of this.units) {
+        if (!u.alive || u.side !== prevSide || u.loadedInId !== null) continue;
+        if (u.routPending && u.state === 'broken') events.push(...this.routUnit(u));
+        u.routPending = false;
+      }
+      this.checkVictory();
+      if (this.winner) {
+        events.push({ type: 'victory', winner: this.winner, reason: this.victoryReason });
+        return events;
+      }
+    }
     this.activeSideIndex = (this.activeSideIndex + 1) % this.sides.length;
     const wrapped = this.activeSideIndex === (this.firstSideIndex || 0);
     if (wrapped) {
@@ -7220,6 +7273,8 @@ class GameEngine {
     for (const u of this.units) {
       if (!u.alive || u.side !== this.activeSide) continue;
       u.ap = u.maxAp;
+      u.rallyTried = false;
+      u.routPending = false;
       u.fired = false;
       u.moved = false;
       if (u.state !== 'steady' && u.loadedInId === null) {
@@ -7227,9 +7282,9 @@ class GameEngine {
         const aura = this.getLeaderAuraBonus(u);
         // Zealous (trait): +1 to rally, and a broken unit that rallies comes back steady, not pinned
         const zealous = Boolean(spec?.traits?.includes('zealous'));
-        // Pinned units always roll. Broken units roll only if Disciplined or inside a steady leader's aura;
-        // otherwise (and on a failed roll) a broken unit routs toward its own map edge.
-        const canRally = u.state === 'pinned' || this.isRallyDisciplined(spec) || aura > 0 || this.rules.routing === false;
+        // Pinned units always roll. Broken units roll only if Disciplined; others need an officer's Rally
+        // action this turn, and any unit still Broken at the end of this turn routs (see endTurn).
+        const canRally = u.state === 'pinned' || this.isRallyDisciplined(spec) || this.rules.routing === false;
         let rallied = false;
         if (canRally) {
           const target = (spec?.morale || 7) + aura + (zealous ? 1 : 0) + this.getStubbornBonus(u, spec);
@@ -7251,9 +7306,7 @@ class GameEngine {
             events.push({ type: 'rally', unitId: u.id, roll: roll.total, target, aura, fromState: u.state, toState: u.state, failed: true });
           }
         }
-        if (!rallied && u.state === 'broken' && this.rules.routing !== false) {
-          events.push(...this.routUnit(u, !canRally));
-        }
+        if (!rallied && u.state === 'broken' && this.rules.routing !== false) u.routPending = true;
       }
     }
 
@@ -7447,6 +7500,22 @@ class GameEngine {
  * The Balanced AI (rule-based, unit by unit); profiles with engine 'plan' hand over to the Commander (src/ai.js).
  * 100% deterministic via engine.rng.
  */
+function aiRallyStep(engine, side) {
+  const events = [];
+  const leaders = engine.units.filter(u => u.alive && u.side === side && u.loadedInId === null && u.state === 'steady'
+    && (engine.getUnitSpec(u)?.unitClass === 'ldr' || engine.getUnitSpec(u)?.traits?.includes('leaderAura')));
+  for (const ldr of leaders) {
+    while (ldr.ap >= 1 && !engine.winner) {
+      const cands = engine.units.filter(t => t.alive && t.side === side && engine.canRally(ldr, t));
+      const value = (t) => (t.state === 'broken' ? 1000 : 0) + (engine.getUnitSpec(t)?.cost || 0);
+      const pick = cands.filter(t => t.state === 'broken' || ldr.ap >= 2).sort((a, b) => value(b) - value(a))[0];
+      if (!pick) break;
+      events.push(...engine.rallyUnit(ldr.id, pick.id));
+    }
+  }
+  return events;
+}
+
 function runAITurn(engine, profileKey = null) {
   const events = [];
   if (!engine || engine.winner) return events;
@@ -7455,7 +7524,10 @@ function runAITurn(engine, profileKey = null) {
   const profile = (engine.pack.aiProfiles && engine.pack.aiProfiles[pKey])
     || BUILTIN_AI_PROFILES[pKey]
     || BUILTIN_AI_PROFILES.balanced;
-  if (profile && profile.engine === 'plan' && typeof aiPlanTurn === 'function') return aiPlanTurn(engine, profile);
+  // 0. Officers rally first: Broken units (they rout at end of turn otherwise), then Pinned ones if the
+  // leader can spare the AP (keeps 1 AP for its own move). Higher-value units first.
+  events.push(...aiRallyStep(engine, side));
+  if (profile && profile.engine === 'plan' && typeof aiPlanTurn === 'function') return [...events, ...aiPlanTurn(engine, profile)];
 
   const getEnemies = () => engine.units.filter(u => u.alive && u.loadedInId === null && u.side !== side);
   const getUnits = () => engine.units.filter(u => u.alive && u.loadedInId === null && u.side === side);
@@ -10028,6 +10100,8 @@ class EventAnimator {
       this.pushCallout(evt.hex, lbl, evt.outcome === 'escaped' ? '#f59e0b' : '#ef4444', evt.unitId);
     } else if (evt.type === 'rally' && !evt.failed && evt.toState !== evt.fromState) {
       this.pushCallout(null, 'RALLIED', '#22c55e', evt.unitId);
+    } else if (evt.type === 'rally' && evt.failed && evt.byLeaderId != null) {
+      this.pushCallout(null, 'RALLY FAILED', '#94a3b8', evt.unitId);
     } else if (evt.type === 'collapse_survival') {
       this.pushCallout(null, evt.survived ? 'SURVIVED RUBBLE' : 'BURIED!', evt.survived ? '#eab308' : '#ef4444', evt.unitId);
     } else if (evt.type === 'transport' && evt.action === 'eject') {
@@ -10046,7 +10120,7 @@ class EventAnimator {
       case 'transport': return 220;
       case 'capture': return 240;
       case 'routed': return 320;
-      case 'rally': return evt.failed ? 60 : 160;
+      case 'rally': return evt.byLeaderId != null ? 300 : (evt.failed ? 60 : 160);
       case 'morale': return evt.passed ? 90 : 220;
       case 'collapse_survival': return 260;
       default: return 60;
@@ -13404,7 +13478,9 @@ class TacticalShell {
       } else if (e.type === 'rally') {
         const u = this.engine.getUnit(e.unitId);
         const uName = u ? (this.engine.getUnitSpec(u)?.name || u.key) : 'Unit';
-        this.appendLog(`Rally (${uName}): 2d6(${e.roll}) vs ≤${e.target}${e.aura ? ` (aura +${e.aura})` : ''} → ${e.failed ? 'FAILED, still ' + e.fromState.toUpperCase() : e.toState.toUpperCase()}`);
+        const by = e.byLeaderId != null ? this.engine.getUnit(e.byLeaderId) : null;
+        const byTxt = by ? `${this.engine.getUnitSpec(by)?.name || by.key} rallies ` : 'Rally ';
+        this.appendLog(`${byTxt}(${uName}): 2d6(${e.roll}) vs ≤${e.target}${e.aura ? ` (${by ? 'leader' : 'aura'} +${e.aura})` : ''} → ${e.failed ? 'FAILED, still ' + e.fromState.toUpperCase() : e.toState.toUpperCase()}`);
       } else if (e.type === 'move' && e.rout) {
         const u = this.engine.getUnit(e.unitId);
         this.appendLog(`${u ? (this.engine.getUnitSpec(u)?.name || u.key) : 'Unit'} routs toward its lines`, 'hit');
@@ -13595,6 +13671,12 @@ class TacticalShell {
             .map(tr => ({ c: tr.c, r: tr.r }));
           overlays.actionColor = 'rgba(99, 102, 241, 0.38)';
           overlays.actionStroke = '#818cf8';
+        } else if (this.pendingAction.type === 'rally') {
+          for (const t of this.engine.units) {
+            if (this.engine.canRally(u.id, t.id)) overlays.actionHexes.push({ c: t.c, r: t.r });
+          }
+          overlays.actionColor = 'rgba(34, 197, 94, 0.34)';
+          overlays.actionStroke = '#22c55e';
         } else if (this.pendingAction.type === 'demolish') {
           for (const cell of this.engine.map.cells) {
             if ((cell.terrain === 'building' || cell.terrain === 'barricade' || cell.terrain === 'wall') && this.engine.canDemolishHex(u.id, cell)) {
@@ -13834,6 +13916,13 @@ class TacticalShell {
       if (pa.type === 'unload') {
         const ev = this.engine.unloadTransport(selected.id, coord);
         if (ev.length) { this.executePlayerEvents(ev, true, preVis); return; }
+      }
+      if (pa.type === 'rally') {
+        const ev = clickedUnit ? this.engine.rallyUnit(selected.id, clickedUnit.id) : [];
+        if (ev.length) { this.executePlayerEvents(ev, true, preVis); return; }
+        this.toast('Pick a Pinned or Broken friendly unit inside the aura and in line of sight (once per unit per turn).');
+        this.refreshUI();
+        return;
       }
       if (pa.type === 'demolish') {
         const ev = this.engine.demolishHex(selected.id, coord);
@@ -14119,12 +14208,12 @@ class TacticalShell {
       raw: {
         label: 'Raw Troops',
         cat: 'warn',
-        desc: 'Inexperienced troops: may break Hold Fire discipline and shoot early if an enemy moves within 3 hexes (unless within a Leader aura). When Broken they only rally inside a Leader aura; otherwise they rout toward their own map edge.'
+        desc: 'Inexperienced troops: may break Hold Fire discipline and shoot early if an enemy moves within 3 hexes (unless within a Leader aura). When Broken they cannot rally on their own: an officer must use Rally, or they rout toward their own map edge at the end of their turn.'
       },
       disciplined: {
         label: 'Disciplined',
         cat: 'tac',
-        desc: 'Trained infantry (Morale 7+): reliably obeys Hold Fire orders without breaking discipline, can occupy multi-story buildings, captures objectives, and can rally from Broken without a leader.'
+        desc: 'Trained infantry (Morale 7+): reliably obeys Hold Fire orders without breaking discipline, can occupy multi-story buildings, captures objectives, and can rally from Broken on its own at the start of its turn.'
       },
       small_target: {
         label: 'Small Target',
@@ -14320,6 +14409,9 @@ class TacticalShell {
     } else if (spec.unitClass === 'ldr' || spec.traits?.includes('leaderAura')) {
       roleNotes.push('Platoon Leader (Max 1): +1 Morale & Rally aura to adjacent friendly squads & artillery spotter.');
     }
+    if (spec.unitClass === 'ldr' || spec.traits?.includes('leaderAura')) {
+      roleNotes.push('Rally (1 AP): roll to lift a Pinned or Broken unit in its aura and line of sight one step (Morale + aura bonus). Broken Raw troops need this or they rout.');
+    }
     if (spec.transport) roleNotes.push('Can load & carry friendly infantry/weapon teams.');
     if (spec.unitClass === 'inf' || spec.suppressBand) {
       const band = Math.max(1, spec.suppressBand || this.engine.rules?.infantrySuppressBand || 1);
@@ -14449,7 +14541,7 @@ class TacticalShell {
       <div>
         <div class="unit-title">
           <span>${spec?.name || u.key}</span>
-          <span class="badge ${stateCls}">${u.state.toUpperCase()}</span>
+          <span class="badge ${stateCls}"${u.routPending && u.state === 'broken' ? ' title="Routs toward its own map edge at the end of this turn unless an officer rallies it"' : ''}>${u.state.toUpperCase()}${u.routPending && u.state === 'broken' ? ' · ROUTING' : ''}</span>
           ${cell?.terrain === 'building' ? `<span class="badge">${u.floor + 1}F/${cell.stories || 1}F</span>` : ''}
           ${auraTxt} ${paxBadge}
           <span class="koei-pips" title="Steps ${u.steps}/${u.maxSteps}">STR ${stepPips}</span>
@@ -14631,6 +14723,18 @@ class TacticalShell {
         b.textContent = `Demolish (1 AP)`;
         b.disabled = u.ap < 1 || u.fired;
         b.onclick = () => this.setPendingAction({ type: 'demolish' }, 'Select building, barricade, or wall hex to demolish');
+        ctrlRow.appendChild(b);
+      }
+
+      // Officer Rally (leaders): one friendly Pinned / Broken unit in aura range and LOS
+      if (spec?.unitClass === 'ldr' || spec?.traits?.includes('leaderAura')) {
+        const anyTarget = this.engine.units.some(t => this.engine.canRally(u.id, t.id));
+        const b = document.createElement('button');
+        b.className = 'btn btn-sm';
+        b.textContent = 'Rally (1 AP)';
+        b.disabled = !anyTarget;
+        b.title = anyTarget ? 'Rally a Pinned or Broken unit in your aura and line of sight' : 'No Pinned or Broken unit in aura range and line of sight (or no AP / leader not steady)';
+        b.onclick = () => this.setPendingAction({ type: 'rally' }, 'Select a Pinned or Broken friendly unit to rally');
         ctrlRow.appendChild(b);
       }
 
