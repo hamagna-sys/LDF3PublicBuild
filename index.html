@@ -3477,9 +3477,11 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
 
   // 5. Woods grown from seeds: one forest plus copses with ragged edges, favouring hill slopes;
   //    scrub forms the fringe and a few patches of its own
-  const woodsFrac = woodsLvl === 'high' ? 0.22 : woodsLvl === 'med' ? 0.15 : 0.09;
-  const scrubFrac = woodsLvl === 'high' ? 0.1 : woodsLvl === 'med' ? 0.09 : 0.07;
-  const canGrow = (c, r) => getMapCell(map, c, r)?.terrain === 'open' && !hexNeighbors(c, r, width, height).some(n => isRoadLike(n.c, n.r) && rng.chance(0.5));
+  // Woods 'none': no woods or scrub at all (and no cover top-ups below)
+  const noWoods = woodsLvl === 'none';
+  const woodsFrac = noWoods ? 0 : woodsLvl === 'high' ? 0.22 : woodsLvl === 'med' ? 0.15 : 0.09;
+  const scrubFrac = noWoods ? 0 : woodsLvl === 'high' ? 0.1 : woodsLvl === 'med' ? 0.09 : 0.07;
+  const canGrow = (c, r) => !noWoods && getMapCell(map, c, r)?.terrain === 'open' && !hexNeighbors(c, r, width, height).some(n => isRoadLike(n.c, n.r) && rng.chance(0.5));
   const growWeight = (c, r) => {
     const cell = getMapCell(map, c, r);
     let w = 1 + (cell.elev >= 1 ? 1.2 : 0) + (forestNoise(hx(c, r), hy(r), 0.3) - 0.5) * 1.6;
@@ -3517,7 +3519,7 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
   };
   let woodsLeft = Math.round(area * woodsFrac);
   const forestSize = Math.max(4, Math.round(woodsLeft * 0.35));
-  const fs0 = pickSeed(true);
+  const fs0 = noWoods ? null : pickSeed(true);
   if (fs0) woodsLeft -= grow(fs0, forestSize, 'woods').length;
   for (let k = 0; k < 12 && woodsLeft > 2; k++) {
     const sd = pickSeed(false); if (!sd) break;
@@ -3576,7 +3578,7 @@ function generateNaturalisticMap(options = {}, pack = SAMPLE_PACK) {
     const midLo = Math.floor(width * 0.3), midHi = Math.ceil(width * 0.7) - 1;
     const mid = cells.filter(x => x.c >= midLo && x.c <= midHi);
     const floor = woodsLvl === 'high' ? 0.46 : woodsLvl === 'med' ? 0.42 : 0.36;
-    for (let pass = 0; pass < 24; pass++) {
+    for (let pass = 0; pass < 24 && !noWoods; pass++) {
       if (mid.filter(coverAt).length >= mid.length * floor) break;
       let sd = null;
       for (let k = 0; k < 60 && !sd; k++) {
@@ -15508,14 +15510,14 @@ class TacticalShell {
               `)}
               ${state.mapMode === 'naturalistic' ? `
               ${curRegion ? `<div class="fp-adv-note">Region: <b>${curRegion.name}</b>. Settings start from the region; any change is yours. <button id="fp-region-reset" class="btn btn-sm" type="button" ${tabChanges.map ? '' : 'hidden'}>Reset to region</button></div>` : ''}
-              ${fold('terrain', 'Terrain Options', `${({ auto: 'Auto', flat: 'Flat', low: 'Gentle', med: 'Rolling', high: 'Highland', rugged: 'Mountain' })[state.naturalOpts.hills] || state.naturalOpts.hills} · Hills ${state.naturalOpts.hillCount ?? 'auto'} · Woods ${state.naturalOpts.woods}`, `
+              ${fold('terrain', 'Terrain Options', `Elevation ${({ auto: 'Auto', flat: 'None', low: 'Gentle', med: 'Rolling', high: 'Highland', rugged: 'Mountain' })[state.naturalOpts.hills] || state.naturalOpts.hills} · Hills ${state.naturalOpts.hillCount ?? 'auto'} · Woods ${state.naturalOpts.woods}`, `
               <div class="fp-nat-grid">
                 <div class="fp-nat-knob">
                   <label for="fp-nat-hills">Elevation</label>
                   <select id="fp-nat-hills">
                     ${[
                       ['auto', 'Auto'],
-                      ['flat', 'Flat (0)'],
+                      ['flat', 'None (Flat)'],
                       ['low', 'Gentle (0–1)'],
                       ['med', 'Rolling (0–2)'],
                       ['high', 'Highland (0–3)'],
@@ -15527,9 +15529,10 @@ class TacticalShell {
                   <label for="fp-nat-hill-count">Hills</label>
                   <select id="fp-nat-hill-count" ${state.naturalOpts.hills === 'flat' ? 'disabled' : ''}>
                     ${state.naturalOpts.hills === 'flat' ? `
-                      <option value="0" selected>0 (Flat)</option>
+                      <option value="0" selected>None</option>
                     ` : [
                       ['auto', 'Auto'],
+                      ['0', 'None'],
                       ['1', '1 Hill'],
                       ['2', '2 Hills'],
                       ['3', '3 Hills'],
@@ -15541,7 +15544,7 @@ class TacticalShell {
                 <div class="fp-nat-knob">
                   <label for="fp-nat-woods">Woods</label>
                   <select id="fp-nat-woods">
-                    ${['auto','low','med','high'].map(v => `<option value="${v}" ${state.naturalOpts.woods === v ? 'selected' : ''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join('')}
+                    ${['auto','none','low','med','high'].map(v => `<option value="${v}" ${state.naturalOpts.woods === v ? 'selected' : ''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join('')}
                   </select>
                 </div>
                 <div class="fp-nat-knob">
