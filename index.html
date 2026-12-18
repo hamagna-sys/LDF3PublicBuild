@@ -15666,7 +15666,7 @@ class TacticalShell {
               <span><i class="fp-lg-dot" style="background:#8a7e6e"></i>Ruins</span>
               <span><i class="fp-lg-dot" style="background:#6b4e31"></i>Trench</span>
               <span><i class="fp-lg-dot" style="background:#8c4b2b"></i>Barricade</span>
-              <span><i class="fp-lg-dot" style="background:transparent;border:2px solid #f5c242;border-radius:50%"></i>Objective</span>
+              <span><i class="fp-lg-dot" style="background:rgba(255,79,168,0.35);border:2px solid #ff4fa8;border-radius:50%"></i>Objective</span>
             </div>
           </div>
         
@@ -15902,20 +15902,20 @@ class TacticalShell {
             }
           }
         }
+        // Objectives: bright pink rings with a dark outline, so they stand out on any terrain
         for (const o of pObjs) {
           const pt = hexPt(o.c, o.r);
-          const ownerCol = o.owner
-            ? (o.owner === s0 ? '#c77dff' : '#ffd166')
-            : '#f5c242';
-          pctx.strokeStyle = ownerCol;
-          pctx.lineWidth = 2.2;
+          const rad = Math.max(3.5, R * 0.65);
           pctx.beginPath();
-          pctx.arc(pt.x, pt.y, Math.max(3.5, R * 0.65), 0, Math.PI * 2);
+          pctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2);
+          pctx.fillStyle = 'rgba(255,79,168,0.35)';
+          pctx.fill();
+          pctx.strokeStyle = '#2a0f1c';
+          pctx.lineWidth = 4.2;
           pctx.stroke();
-          if (o.owner) {
-            pctx.fillStyle = o.owner === s0 ? 'rgba(135,58,128,0.55)' : 'rgba(208,154,28,0.55)';
-            pctx.fill();
-          }
+          pctx.strokeStyle = '#ff4fa8';
+          pctx.lineWidth = 2.4;
+          pctx.stroke();
         }
         const metaEl = body.querySelector('#fp-preview-meta');
         if (metaEl) {
