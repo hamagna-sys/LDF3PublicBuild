@@ -4024,8 +4024,8 @@ function pickObjectivesByPlacement(map, n, placement, opts = {}, widen = 0) {
       cands.push({ c, r, cell, sc });
     }
   }
-  // Widening toward the edges is only fair when one side defends; meetings fall back to balanced.
-  const canWiden = !widen && eng.asymmetric;
+  // Too few fitting hexes: look a little wider (meetings still pass the fairness check below)
+  const canWiden = !widen;
   if (cands.length < n) return canWiden ? pickObjectivesByPlacement(map, n, placement, opts, 0.15) : null;
 
   // Greedy selection: best score, spread apart, fair (symmetric meetings stay near the centre line)
@@ -4038,13 +4038,16 @@ function pickObjectivesByPlacement(map, n, placement, opts = {}, widen = 0) {
       for (const cd of cands) {
         if (chosen.some(p => hexDistance(p, cd) < spacing)) continue;
         let sc = cd.sc;
-        if (!eng.asymmetric) sc -= Math.abs(cd.c - midC) * centreWeight;
+        if (!eng.asymmetric && placement !== 'flanks') sc -= Math.abs(cd.c - midC) * centreWeight;
         // keep objectives spread north to south: prefer empty row bands
         const band = Math.min(n - 1, Math.floor((cd.r - minR) / bandH));
         if (chosen.some(p => p.band === band)) sc -= 12;
         if (placement === 'flanks') {
-          const wantLeft = i % 2 === 0;
-          sc += (wantLeft ? (midC - cd.c) : (cd.c - midC)) * 0.35;
+          // alternate between a west and an east flank column, about a fifth of the width off centre
+          // (in a meeting the odd one out of an odd count sits in the centre, so neither side gets more)
+          const oddCentre = !eng.asymmetric && n % 2 === 1 && i === n - 1;
+          const flankC = oddCentre ? midC : midC + (i % 2 === 0 ? -1 : 1) * Math.max(2, Math.round(W * 0.2));
+          sc -= Math.abs(cd.c - flankC) * 0.9;
         }
         sc += ((cd.c * 31 + cd.r * 17 + (map.seed || 1)) % 7) * 0.01; // deterministic tie-break
         if (sc > bestSc) { bestSc = sc; best = { ...cd, band }; }
@@ -4082,7 +4085,7 @@ function pickMapObjectives(map, count = 3, opts = {}) {
   const placement = resolveObjectivePlacement(map, opts.placement, opts.engagementType);
   if (placement !== 'balanced') {
     const byFeature = pickObjectivesByPlacement(map, n, placement, opts);
-    if (byFeature) return byFeature;
+    if (byFeature) { byFeature.placementUsed = placement; return byFeature; }
   }
   const { width, height } = map;
   const engKey = opts.engagementType || 'meeting';
@@ -4146,6 +4149,7 @@ function pickMapObjectives(map, count = 3, opts = {}) {
     if (!best) best = { c: targetC, r: b.rTarget };
     objs.push({ c: best.c, r: best.r, owner, name: b.name });
   }
+  objs.placementUsed = 'balanced';
   return objs;
 }
 
@@ -15616,6 +15620,7 @@ class TacticalShell {
                 }).join('')}
               </select>
             </div>
+              <div id="fp-obj-ground-note" class="fp-adv-note" ${state.objectiveCount === 0 ? 'hidden' : ''}></div>
               <div class="field-row">
               <label for="fp-snap">Opportunity Snap-Fire</label>
               <select id="fp-snap">
@@ -15768,6 +15773,16 @@ class TacticalShell {
           defenderSideIdx: ri.defenderSideIdx,
           defenderEdgeIdx: ri.defenderEdgeIdx
         });
+        // Say which ground the objectives actually use on this map (feature modes fall back to Balanced)
+        const groundNote = body.querySelector('#fp-obj-ground-note');
+        if (groundNote && pObjs.length) {
+          const nm = (k) => (OBJECTIVE_PLACEMENTS.find(x => x.key === k) || {}).name || k;
+          const used = pObjs.placementUsed || 'balanced';
+          const asked = state.objectivePlacement === 'auto' ? null : state.objectivePlacement;
+          groundNote.innerHTML = asked && asked !== used
+            ? `This map has too little ${nm(asked)} ground for a fair set, so the objectives use <b>${nm(used)}</b>. Try another seed or map type.`
+            : `On this map: <b>${nm(used)}</b> &mdash; ${pObjs.map(o => o.name).join(', ')}.`;
+        }
         if (ri.asymmetric) {
           applyEngagementFortifications(pMap, state.engagementType, ri.defenderEdgeIdx, pObjs, pack);
         }
