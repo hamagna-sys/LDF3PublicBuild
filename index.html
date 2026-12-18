@@ -2216,15 +2216,16 @@ const SAMPLE_TERRAIN = {
 // The two AIs a player can pick. Balanced is the original rule-based AI, kept as the yardstick; the old
 // Aggressive / Defensive / Flanker styles were removed (Dec 2026) and may return as personalities on Commander.
 const BUILTIN_AI_PROFILES = {
-  balanced:   { key: 'balanced',   name: 'Balanced',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4, focusFire: 1.5 },
-  // The planning AI (src/ai.js, docs/AI_OVERHAUL.md): makes a plan at battle start and plays to it
-  commander:  { key: 'commander', name: 'Commander (beta)', engine: 'plan', aggression: 0.5, flankWeight: 0.4, coverWeight: 0.6, transportUnloadDist: 4 }
+  // The planning AI (src/ai.js, docs/AI_OVERHAUL.md): makes a plan at battle start and plays to it. The game's default.
+  commander:  { key: 'commander', name: 'Commander', engine: 'plan', aggression: 0.5, flankWeight: 0.4, coverWeight: 0.6, transportUnloadDist: 4 },
+  // The original rule-based AI, shown as "Simple" (key kept as 'balanced' so old saves and tools still load it)
+  balanced:   { key: 'balanced',   name: 'Simple',   aggression: 0.5, flankWeight: 0.4,  coverWeight: 0.6, transportUnloadDist: 4, focusFire: 1.5 }
 };
 
 // AI profile a player can pick: a hidden or unknown key (e.g. a removed style in an old save) falls back to Balanced
 function playableAIProfile(pack, key) {
   const profs = pack?.aiProfiles || BUILTIN_AI_PROFILES;
-  return (key && profs[key] && !profs[key].hidden) ? key : 'balanced';
+  return (key && profs[key] && !profs[key].hidden) ? key : (profs.commander && !profs.commander.hidden ? 'commander' : 'balanced');
 }
 
 const BUILTIN_MAP_ARCHETYPES = [
@@ -7504,7 +7505,7 @@ class GameEngine {
 }
 
 /**
- * The Balanced AI (rule-based, unit by unit); profiles with engine 'plan' hand over to the Commander (src/ai.js).
+ * The Simple AI (key 'balanced'; rule-based, unit by unit); profiles with engine 'plan' hand over to the Commander (src/ai.js).
  * 100% deterministic via engine.rng.
  */
 function aiRallyStep(engine, side) {
@@ -12970,7 +12971,7 @@ class TacticalShell {
     this.animator.speed = [1, 2, 3, 4].includes(this.prefs.speed) ? this.prefs.speed : 3;
 
     this.gameMode = 'blue_ai';
-    this.aiProfile = 'balanced';
+    this.aiProfile = 'commander';
     this.aiPaused = false;
     this.trueFOW = this.prefs.fow !== false;
     this.editorMode = false;
@@ -13313,7 +13314,7 @@ class TacticalShell {
     const seed = opts.seed != null ? opts.seed : (Number(document.getElementById('opt-seed').value) || 42);
 
     this.gameMode = opts.gameMode || document.getElementById('opt-mode').value || 'blue_ai';
-    this.aiProfile = playableAIProfile(this.activePack, opts.aiProfile || document.getElementById('opt-ai').value || 'balanced');
+    this.aiProfile = playableAIProfile(this.activePack, opts.aiProfile || document.getElementById('opt-ai').value || 'commander');
     this.aiPaused = false;
     this.editorMode = false;
     this.deployPhase = null;
@@ -15311,7 +15312,7 @@ class TacticalShell {
       const countAdvancedChanges = () => {
         const t = { forces: 0, map: 0, rules: 0 };
         if (state.budget !== 250) t.forces++;
-        if (state.aiProfile !== 'balanced') t.forces++;
+        if (state.aiProfile !== 'commander') t.forces++;
         if (state.deployMode !== 'manual') t.forces++;
         for (const fs of [s0, s1]) if (curDoctrine(fs) !== 'auto') t.forces++;
         if (!state.historicalRosters) t.forces++;
